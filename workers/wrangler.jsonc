@@ -16,7 +16,7 @@
     "GOOGLE_PLACE_MAPPING_ENABLED": "true",
     "NAVER_MAP_KEY_PARAMETER": "ncpKeyId",
     "FREE_PLAN_MODE": "true",
-    "ROAD_ROUTING_URL": "https://flowad-roads.ravirgo.com",
+    "ROAD_ROUTING_URL": "https://ratenne-flowad-osrm-validation.hf.space",
     "ROAD_KEEPALIVE_ENABLED": "false",
     "ROAD_KEEPALIVE_INTERVAL_MINUTES": "10",
     "ROAD_KEEPALIVE_EXPERIMENT_DAYS": "3",

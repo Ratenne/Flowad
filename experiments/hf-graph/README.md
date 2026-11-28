@@ -1,0 +1,33 @@
+# HF 전국 MLD 재시작 실험
+
+운영 Worker 설정과 분리된 실험이다. Gradio 후보는 기존 Space 커밋 `9ab77e6`에 패치를 적용한다. OSRM v5.27.1, car.lua, 전국 PBF의 조합별로 그래프를 한 번 생성한다. 입력을 갱신하면 별도 버전으로 다시 빌드한다.
+
+## 재현
+
+1. Geofabrik South Korea PBF를 임시 Docker 빌드 컨텍스트에 `korea.osm.pbf`로 저장하고 SHA-256을 기록한다. 이 폴더의 Dockerfile과 .dockerignore를 같은 위치에 복사한다.
+2. `docker build --build-arg PBF_SHA256=<확인한 해시> -t flowad-graph:candidate <컨텍스트>`를 실행한다. 최종 이미지에는 MLD 산출물과 체크섬이 포함된다. 컨테이너 시작 명령은 osrm-routed 하나다.
+3. `python3 bench-local.py`는 새 로컬 컨테이너 시작부터 첫 정상 Route까지 측정한 뒤 해당 컨테이너를 제거한다. 이미지 다운로드·이미지 빌드·HF 스케줄링은 이 수치에 포함되지 않는다.
+4. `./stage-gradio.sh <새 디렉터리>`는 그래프와 Linux x64 실행 파일을 포함하는 별도 Gradio 후보를 생성한다. 배포나 기존 Space 재시작은 수행하지 않는다. 공개 데이터 출처는 © OpenStreetMap contributors, ODbL, 배포처는 Geofabrik이다. 배포 시 고정한 PBF의 날짜와 해시, 데이터 라이선스를 함께 제공한다.
+5. 별도 후보가 SLEEPING인 것을 Hub runtime API에서 확인한 후 `python3 probe.py https://<후보>.hf.space`를 한 번 실행한다. 절전 시각·원인을 별도 기록한다. 47시간 자체 요청은 이 후보에서 기본적으로 꺼져 있다. 자연 절전 실험 중 외부 가용성 프로브도 보내지 않는다.
+6. `python3 compare.py <기준 OSRM origin> <후보 OSRM origin>`은 공개 서울·부산·제주 좌표를 같은 순서로 보내고 각 스냅, 구간 수, 거리와 100m 검증을 비교한다. 불일치나 서버 오류는 실패로 보고한다.
+
+## 그래프 보관 선택
+
+Space 저장소에 graph/를 포함하면 실행 시 외부 그래프 다운로드가 없고 앱·데이터 버전을 함께 고정할 수 있다. 최초 이미지 생성과 새 머신 배치에는 전송 비용과 시간이 든다. 여러 Space가 같은 그래프를 사용할 때는 별도 버전 저장소에서 빌드 중 파일을 받아 SHA256SUMS를 검증하고, 앱에는 고정한 그래프 디렉터리를 FLOWAD_GRAPH_DIR로 지정할 수 있다. 시작할 때마다 원격 저장소에서 다운로드하는 방식은 네트워크 지연이 재시작 경로에 다시 들어온다. 이번 실측은 Space 내부 포함 방식의 로컬 후보에 한한다.
+
+[HF Space 빌드 시 파일 준비](https://huggingface.co/docs/hub/spaces-config-reference#reference) · [Geofabrik 대한민국](https://download.geofabrik.de/asia/south-korea.html) · [OSM 라이선스](https://www.openstreetmap.org/copyright)
+
+## 2026-11-28~29 검증 결과
+
+입력 PBF SHA-256은 `7f9deb852c60495fa3049a48747192ac41bab60d4a968c8ab6679a48f82f3de7`이다. 26개 그래프 파일의 SHA-256을 검증하고 약 1.7 GiB를 준비했다.
+
+| 검증 | 결과 |
+| --- | --- |
+| 기존 HF에서 절전 상태를 관측한 뒤 첫 경로 | HTTPS 측정 구간 234.15초. 자동 절전에 들어간 이유와 시각은 미확인 |
+| 로컬 ARM Docker에서 첫 경로, 3회 | 0.396초, 0.163초, 0.143초. 이미 내려받은 이미지 기준 |
+| 로컬 전국 표본 | 6개 지역 Route 및 Table, 22점 Table 포함 13건 통과 |
+| 기존 HF와 로컬 후보 비교 | 서울 2,977.9m, 부산 18,481.6m, 제주 3,393.2m. 세 왕복 모두 100m 스냅 검증 통과, 스냅 좌표와 총거리 차이 0 |
+| 운영 Worker readiness | HTTP 503 `INVALID_PROVIDER_RESPONSE`. 현재 HF 공급자의 Nearest는 직접 요청에서 HTTP 404 |
+| Flowad CI | Worker 테스트 238건과 프런트엔드 검사 통과 |
+
+테스트 Space는 [Ratenne/flowad-osrm-prebuilt](https://huggingface.co/spaces/Ratenne/flowad-osrm-prebuilt)이다. 동일 버전을 수동 재시작한 뒤 Route, Nearest, Table이 모두 응답하는지 확인하고, 유휴 실험에서는 자체 요청을 끈 상태에서 `SLEEPING`을 관찰한 뒤 첫 정상 Route를 다시 측정한다. 로컬 수치에는 HF 스케줄링과 파일 배치 시간이 제외된다.

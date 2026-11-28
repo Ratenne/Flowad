@@ -13,9 +13,9 @@
 
 ## 그래프 보관 선택
 
-Space 저장소에 graph/를 포함하면 실행 시 외부 그래프 다운로드가 없고 앱·데이터 버전을 함께 고정할 수 있다. 최초 이미지 생성과 새 머신 배치에는 전송 비용과 시간이 든다. 이 실험의 무료 Space는 1GB 제한으로 원본 그래프 전체를 수용하지 못했다. 별도 공개 데이터셋에 904,132,905바이트의 압축 그래프를 두는 방식도 구현했다. 시작 시 고정 커밋의 압축 파일을 Hub 캐시에서 찾고, 캐시가 비어 있으면 내려받는다. 파일 해시를 검증하고 압축을 푼 뒤 osrm-routed를 실행한다. 새 머신에서는 다운로드와 압축 해제 시간이 포함된다. 빌드에서 풀어둔 그래프를 제공하는 환경이라면 `FLOWAD_GRAPH_DIR`로 지정할 수 있다.
+Space 저장소에 graph/를 포함하면 실행 시 외부 그래프 다운로드가 없고 앱·데이터 버전을 함께 고정할 수 있다. 최초 이미지 생성과 새 머신 배치에는 전송 비용과 시간이 든다. 이 실험의 무료 Space는 1GB 제한으로 원본 그래프 전체를 수용하지 못했다. 별도 공개 데이터셋에 약 904MB의 압축 그래프를 두는 방식도 구현했다. 시작 시 고정 커밋의 압축 파일들을 Hub 캐시에서 찾고, 캐시가 비어 있으면 내려받는다. 각 파일의 해시를 검증하고 압축을 푼 뒤 osrm-routed를 실행한다. 새 머신에서는 다운로드와 압축 해제 시간이 포함된다. 빌드에서 풀어둔 그래프를 제공하는 환경이라면 `FLOWAD_GRAPH_DIR`로 지정할 수 있다.
 
-압축 후보를 재현하려면 `tar -cf - -C <후보-디렉터리> graph | zstd -3 -T3 -o flowad-south-korea-mld.tar.zst`를 실행하고 데이터셋에 업로드한다. Space 앱과 같은 위치에 `graph-release.json`을 두고 `repository`, `filename`, `revision`, `sha256`을 채운다. Gradio 환경에는 `zstandard==0.25.0`을 설치한다.
+압축 후보는 `tar -cf - -C <후보-디렉터리> <graph/ 아래 파일 목록> | zstd -3 -o graph-1.tar.zst`를 파일 그룹마다 실행해서 만든다. 각 그래프 구성 파일과 체크섬 목록이 정확히 한 압축 파일에 포함되도록 구성한다. Space 앱과 같은 위치에 `graph-release.json`을 두고 `repository`, `revision`, `archives`를 채운다. 각 `archives` 항목은 `filename`과 `sha256`을 포함한다. Gradio 환경에는 `zstandard==0.25.0`을 설치한다.
 
 [HF Space 빌드 시 파일 준비](https://huggingface.co/docs/hub/spaces-config-reference#reference) · [Geofabrik 대한민국](https://download.geofabrik.de/asia/south-korea.html) · [OSM 라이선스](https://www.openstreetmap.org/copyright)
 

@@ -1,0 +1,22 @@
+{
+  "repository": "Ratenne/flowad-south-korea-mld",
+  "revision": "3ddce7a8eb939c338e200e7958eaf79c83b97432",
+  "archives": [
+    {
+      "filename": "graph-1.tar.zst",
+      "sha256": "5377327f7355394c2ed01637bb36b5ea869f6cbbdad8aa80d15bd632847d28f6"
+    },
+    {
+      "filename": "graph-2.tar.zst",
+      "sha256": "b786ba972424badcd89dba349b68cb23cb7e0701758f98f1a0e1f9066227c5a7"
+    },
+    {
+      "filename": "graph-3.tar.zst",
+      "sha256": "9a07e6683ef1c34305b5cc35418ca888c27e7bf55ab8e07bb1ddd7abbda8ffe5"
+    },
+    {
+      "filename": "graph-4.tar.zst",
+      "sha256": "9e8647644e13fdbf7457f15baed83d8851ed9f906493f5a4e6f1b71eef75e15d"
+    }
+  ]
+}

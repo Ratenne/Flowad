@@ -1,0 +1,99 @@
+diff --git a/app.py b/app.py
+index b270a37..77bdfb9 100644
+--- a/app.py
++++ b/app.py
+@@ -26,29 +26,25 @@ def stage(name):
+
+ def setup():
+     try:
+-        archive = root / "release.tgz"
+-        urllib.request.urlretrieve("https://github.com/Project-OSRM/osrm-backend/releases/download/v5.27.1/node_osrm-v5.27.1-node-v108-linux-x64-Release.tar.gz", archive)
+-        if hashlib.sha256(archive.read_bytes()).hexdigest() != "a77a2cada900ecb0725a776dc6317a0c8312c5e49ec8b20776d06ffb90f356f8":
+-            raise ValueError("OSRM archive digest mismatch")
+-        with tarfile.open(archive) as bundle:
+-            bundle.extractall(root, filter="data")
+-        bindir = root / "binding"
++        # Both locations are populated before startup. For dataset preloading,
++        # set FLOWAD_GRAPH_DIR to the pinned snapshot's graph directory.
++        app_dir = Path(__file__).resolve().parent
++        graph = Path(os.environ.get("FLOWAD_GRAPH_DIR", str(app_dir / "graph")))
++        bindir = app_dir / "binding"
++        # Browser uploads use a flat repo layout and a small executable archive.
++        if not graph.exists() and (app_dir / "SHA256SUMS").is_file():
++            graph = app_dir
++        if not bindir.is_dir():
++            with tarfile.open(app_dir / "binding.tar.gz") as archive:
++                archive.extractall(root, filter="data")
++            bindir = root / "binding"
++        manifest = (graph / "SHA256SUMS").read_text().splitlines()
++        if not manifest or not all((graph / line.split(maxsplit=1)[1]).is_file() for line in manifest):
++            raise RuntimeError("incomplete prebuilt graph")
+         env = dict(os.environ, LD_LIBRARY_PATH=str(bindir) + ":" + os.environ.get("LD_LIBRARY_PATH", ""))
+-        def run(binary, *args):
+-            subprocess.run([str(bindir / binary), *args], cwd=root, env=env, check=True)
+-        run("osrm-routed", "--version")
+-        stage("binary executed")
+-        source = root / "source.tgz"
+-        urllib.request.urlretrieve("https://codeload.github.com/Project-OSRM/osrm-backend/tar.gz/refs/tags/v5.27.1", source)
+-        with tarfile.open(source) as bundle:
+-            bundle.extractall(root, members=[m for m in bundle if m.name.startswith("osrm-backend-5.27.1/profiles/")], filter="data")
+-        urllib.request.urlretrieve("https://download.geofabrik.de/asia/south-korea-latest.osm.pbf", root / "korea.osm.pbf")
+-        stage("national PBF downloaded")
+-        run("osrm-extract", "-t", "2", "-p", "osrm-backend-5.27.1/profiles/car.lua", "korea.osm.pbf")
+-        run("osrm-partition", "-t", "2", "korea.osrm")
+-        run("osrm-customize", "-t", "2", "korea.osrm")
+-        stage("national MLD built")
+-        proc = subprocess.Popen([str(bindir / "osrm-routed"), "--algorithm", "mld", "--mmap=1", "--verbosity", "WARNING", "--threads", "1", "--ip", "127.0.0.1", "--port", "5000", "korea.osrm"], env=env, cwd=root)
++        subprocess.run([str(bindir / "osrm-routed"), "--version"], env=env, check=True)
++        stage("prebuilt MLD available")
++        proc = subprocess.Popen([str(bindir / "osrm-routed"), "--algorithm", "mld", "--mmap=1", "--verbosity", "WARNING", "--threads", "1", "--max-viaroute-size", "20", "--max-table-size", "32", "--max-nearest-size", "1", "--ip", "127.0.0.1", "--port", "5000", str(graph / "korea.osrm")], env=env, cwd=root)
+         while proc.poll() is None:
+             try:
+                 result = requests.get("http://127.0.0.1:5000/route/v1/driving/126.978,37.5665;126.99,37.5665", timeout=3).json()
+@@ -64,7 +60,7 @@ def setup():
+         stage(f"failed: {exc}")
+
+ IDLE_SECONDS = 47 * 60 * 60
+-HEALTH_URL = "https://ratenne-flowad-osrm-validation.hf.space/healthz"
++HEALTH_URL = "https://" + os.environ.get("SPACE_HOST", "localhost") + "/healthz"
+ last_request = time.monotonic()
+
+ def seconds_until_probe(now, last):
+@@ -90,14 +86,15 @@ async def keep_warm():
+
+ @asynccontextmanager
+ async def lifespan(application):
+-    watchdog = asyncio.create_task(keep_warm())
+-    print("FLOWAD idle timer armed", IDLE_SECONDS, flush=True)
++    watchdog = asyncio.create_task(keep_warm()) if os.getenv("ENABLE_IDLE_EXPERIMENT") == "1" else None
++    print("FLOWAD idle experiment enabled", bool(watchdog), flush=True)
+     try:
+         yield
+     finally:
+-        watchdog.cancel()
+-        with suppress(asyncio.CancelledError):
+-            await watchdog
++        if watchdog:
++            watchdog.cancel()
++            with suppress(asyncio.CancelledError):
++                await watchdog
+
+ app = FastAPI(lifespan=lifespan)
+
+@@ -115,11 +112,13 @@ async def record_activity(request: Request, call_next):
+ def health():
+     return JSONResponse({"stage": state["stage"], "idle_interval_seconds": IDLE_SECONDS, "next_probe_in_seconds": round(seconds_until_probe(time.monotonic(), last_request))}, headers={"Cache-Control": "no-store"})
+
+-@app.get("/route/v1/driving/{coords}")
+-def route(coords: str, request: Request):
++@app.get("/{service}/v1/driving/{coords}")
++def route(service: str, coords: str, request: Request):
++    if service not in {"route", "table", "nearest"}:
++        return Response(status_code=404)
+     if state["stage"] != "ready":
+         return Response("OSRM unavailable", status_code=503)
+-    result = requests.get("http://127.0.0.1:5000/route/v1/driving/" + coords, params=request.query_params, timeout=24)
++    result = requests.get("http://127.0.0.1:5000/" + service + "/v1/driving/" + coords, params=request.query_params, timeout=24)
+     return Response(result.content, status_code=result.status_code, media_type="application/json")
+
+ threading.Thread(target=setup, daemon=True).start()

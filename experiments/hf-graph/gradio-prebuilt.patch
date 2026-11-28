@@ -1,9 +1,48 @@
 diff --git a/app.py b/app.py
-index b270a37..77bdfb9 100644
+index b270a37..34ecd05 100644
 --- a/app.py
 +++ b/app.py
-@@ -26,29 +26,25 @@ def stage(name):
+@@ -1,6 +1,7 @@
+ import asyncio
+ from contextlib import asynccontextmanager, suppress
+ import hashlib
++import json
+ import os
+ from pathlib import Path
+ import subprocess
+@@ -8,7 +9,6 @@ import tarfile
+ import tempfile
+ import threading
+ import time
+-import urllib.request
 
+ import gradio as gr
+ import requests
+@@ -24,31 +24,52 @@ def stage(name):
+     state["stage"] = name
+     print("FLOWAD", name, flush=True)
+
++def load_packaged_graph(release_path):
++    from huggingface_hub import hf_hub_download
++    from zstandard import ZstdDecompressor
++
++    release = json.loads(release_path.read_text())
++    stage("loading pinned MLD archive")
++    archive = hf_hub_download(
++        repo_id=release["repository"], repo_type="dataset",
++        revision=release["revision"], filename=release["filename"],
++        token=False,
++    )
++    with open(archive, "rb") as contents:
++        if hashlib.file_digest(contents, "sha256").hexdigest() != release["sha256"]:
++            raise RuntimeError("MLD archive digest mismatch")
++        contents.seek(0)
++        with ZstdDecompressor().stream_reader(contents) as stream:
++            with tarfile.open(fileobj=stream, mode="r|") as bundle:
++                bundle.extractall(root, filter="data")
++    return root / "graph"
++
++
  def setup():
      try:
 -        archive = root / "release.tgz"
@@ -19,8 +58,12 @@ index b270a37..77bdfb9 100644
 +        graph = Path(os.environ.get("FLOWAD_GRAPH_DIR", str(app_dir / "graph")))
 +        bindir = app_dir / "binding"
 +        # Browser uploads use a flat repo layout and a small executable archive.
-+        if not graph.exists() and (app_dir / "SHA256SUMS").is_file():
-+            graph = app_dir
++        if not graph.exists():
++            release = app_dir / "graph-release.json"
++            if release.is_file():
++                graph = load_packaged_graph(release)
++            elif (app_dir / "SHA256SUMS").is_file():
++                graph = app_dir
 +        if not bindir.is_dir():
 +            with tarfile.open(app_dir / "binding.tar.gz") as archive:
 +                archive.extractall(root, filter="data")
@@ -50,7 +93,7 @@ index b270a37..77bdfb9 100644
          while proc.poll() is None:
              try:
                  result = requests.get("http://127.0.0.1:5000/route/v1/driving/126.978,37.5665;126.99,37.5665", timeout=3).json()
-@@ -64,7 +60,7 @@ def setup():
+@@ -64,7 +85,7 @@ def setup():
          stage(f"failed: {exc}")
 
  IDLE_SECONDS = 47 * 60 * 60
@@ -59,7 +102,7 @@ index b270a37..77bdfb9 100644
  last_request = time.monotonic()
 
  def seconds_until_probe(now, last):
-@@ -90,14 +86,15 @@ async def keep_warm():
+@@ -90,14 +111,15 @@ async def keep_warm():
 
  @asynccontextmanager
  async def lifespan(application):
@@ -80,7 +123,7 @@ index b270a37..77bdfb9 100644
 
  app = FastAPI(lifespan=lifespan)
 
-@@ -115,11 +112,13 @@ async def record_activity(request: Request, call_next):
+@@ -115,11 +137,13 @@ async def record_activity(request: Request, call_next):
  def health():
      return JSONResponse({"stage": state["stage"], "idle_interval_seconds": IDLE_SECONDS, "next_probe_in_seconds": round(seconds_until_probe(time.monotonic(), last_request))}, headers={"Cache-Control": "no-store"})
 

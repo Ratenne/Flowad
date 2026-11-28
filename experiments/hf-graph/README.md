@@ -13,7 +13,9 @@
 
 ## 그래프 보관 선택
 
-Space 저장소에 graph/를 포함하면 실행 시 외부 그래프 다운로드가 없고 앱·데이터 버전을 함께 고정할 수 있다. 최초 이미지 생성과 새 머신 배치에는 전송 비용과 시간이 든다. 여러 Space가 같은 그래프를 사용할 때는 별도 버전 저장소에서 빌드 중 파일을 받아 SHA256SUMS를 검증하고, 앱에는 고정한 그래프 디렉터리를 FLOWAD_GRAPH_DIR로 지정할 수 있다. 시작할 때마다 원격 저장소에서 다운로드하는 방식은 네트워크 지연이 재시작 경로에 다시 들어온다. 이번 실측은 Space 내부 포함 방식의 로컬 후보에 한한다.
+Space 저장소에 graph/를 포함하면 실행 시 외부 그래프 다운로드가 없고 앱·데이터 버전을 함께 고정할 수 있다. 최초 이미지 생성과 새 머신 배치에는 전송 비용과 시간이 든다. 이 실험의 무료 Space는 1GB 제한으로 원본 그래프 전체를 수용하지 못했다. 별도 공개 데이터셋에 904,132,905바이트의 압축 그래프를 두는 방식도 구현했다. 시작 시 고정 커밋의 압축 파일을 Hub 캐시에서 찾고, 캐시가 비어 있으면 내려받는다. 파일 해시를 검증하고 압축을 푼 뒤 osrm-routed를 실행한다. 새 머신에서는 다운로드와 압축 해제 시간이 포함된다. 빌드에서 풀어둔 그래프를 제공하는 환경이라면 `FLOWAD_GRAPH_DIR`로 지정할 수 있다.
+
+압축 후보를 재현하려면 `tar -cf - -C <후보-디렉터리> graph | zstd -3 -T3 -o flowad-south-korea-mld.tar.zst`를 실행하고 데이터셋에 업로드한다. Space 앱과 같은 위치에 `graph-release.json`을 두고 `repository`, `filename`, `revision`, `sha256`을 채운다. Gradio 환경에는 `zstandard==0.25.0`을 설치한다.
 
 [HF Space 빌드 시 파일 준비](https://huggingface.co/docs/hub/spaces-config-reference#reference) · [Geofabrik 대한민국](https://download.geofabrik.de/asia/south-korea.html) · [OSM 라이선스](https://www.openstreetmap.org/copyright)
 
@@ -28,6 +30,7 @@ Space 저장소에 graph/를 포함하면 실행 시 외부 그래프 다운로�
 | 로컬 전국 표본 | 6개 지역 Route 및 Table, 22점 Table 포함 13건 통과 |
 | 기존 HF와 로컬 후보 비교 | 서울 2,977.9m, 부산 18,481.6m, 제주 3,393.2m. 세 왕복 모두 100m 스냅 검증 통과, 스냅 좌표와 총거리 차이 0 |
 | 운영 Worker readiness | HTTP 503 `INVALID_PROVIDER_RESPONSE`. 현재 HF 공급자의 Nearest는 직접 요청에서 HTTP 404 |
+| 로컬 Worker와 실제 OSRM | readiness·verify·resolve HTTP 200. 로컬 서명 테스트 코스의 출발·풍경 경유지·목적지·복귀 순서 보존 |
 | Flowad CI | Worker 테스트 238건과 프런트엔드 검사 통과 |
 
 테스트 Space는 [Ratenne/flowad-osrm-prebuilt](https://huggingface.co/spaces/Ratenne/flowad-osrm-prebuilt)이다. 동일 버전을 수동 재시작한 뒤 Route, Nearest, Table이 모두 응답하는지 확인하고, 유휴 실험에서는 자체 요청을 끈 상태에서 `SLEEPING`을 관찰한 뒤 첫 정상 Route를 다시 측정한다. 로컬 수치에는 HF 스케줄링과 파일 배치 시간이 제외된다.

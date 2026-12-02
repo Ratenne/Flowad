@@ -133,7 +133,7 @@ describe('navigation commands: mocked side effects only',()=>{
   });
   it('requires replacement approval, persists one attempt, separates API acceptance and user confirmation',async()=>{
     const a=await planned();expect(await(await a.post('navigation/send',{planId:'plan',order:1,replaceDestination:false})).json()).toEqual({error:'DESTINATION_REPLACEMENT_NOT_CONFIRMED'});
-    let commands=0;const api=external((url,init)=>{if(url.endsWith('navigation_gps_request')){commands++;expect(JSON.parse(String(init?.body))).toEqual({lat:37,lon:127,order:0});return json({response:{result:true}});}expect(url).toBe(AUDIENCE+'/api/1/vehicles/TEST-VIN');return json({response:{state:'online'}});});
+    let commands=0;const api=external((url,init)=>{if(url.endsWith('navigation_gps_request')){commands++;expect(JSON.parse(String(init?.body))).toEqual({lat:37,lon:127,order:1});return json({response:{result:true}});}expect(url).toBe(AUDIENCE+'/api/1/vehicles/TEST-VIN');return json({response:{state:'online'}});});
     const r=await a.post('navigation/send',{planId:'plan',order:1,replaceDestination:true});expect(await r.json()).toMatchObject({status:'API_ACCEPTED',commandStatus:'COMMAND_API_ACCEPTED',navigationStatus:'NAVIGATION_NOT_CONFIRMED',automaticallyVerified:false,requiresVehicleCheck:true});
     expect(await(await a.post('navigation/send',{planId:'plan',order:1,replaceDestination:true})).json()).toEqual({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND'});expect(commands).toBe(1);
     expect(await(await a.post('vehicles')).json()).toEqual({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND'});
@@ -154,7 +154,7 @@ describe('navigation commands: mocked side effects only',()=>{
         expect(new URL(url).searchParams.get('radiuses')).toBe('100;100');
         return json({code:'Ok',waypoints:[{location:origin,distance:0},{location:target,distance:15}],routes:[{legs:[{distance:1000,duration:60,steps:[{geometry:{coordinates:[origin,target]}}]}]}]});
       }
-      if(url.endsWith('navigation_gps_request')){expect(JSON.parse(String(init?.body))).toEqual({lat:target[1],lon:target[0],order:0});return json({response:{result:true}});}
+      if(url.endsWith('navigation_gps_request')){expect(JSON.parse(String(init?.body))).toEqual({lat:target[1],lon:target[0],order:1});return json({response:{result:true}});}
       expect(url).toBe(AUDIENCE+'/api/1/vehicles/TEST-VIN');return json({response:{state:'online'}});
     });
     const preview=await(await a.post('navigation/destination/preview',{name:'Public destination',latitude:35.19602,longitude:129.2132,originLatitude:origin[1],originLongitude:origin[0]})).json() as {planId:string};
@@ -168,7 +168,7 @@ describe('navigation commands: mocked side effects only',()=>{
     const legs=points.slice(1).map((_,i)=>({fromOrder:i,toOrder:i+1,distanceKm:1,durationSeconds:60,geometry:null}));
     const proof=await issue('dyn-mock-gps',finish(points,{legs,status:'ROAD_ROUTED',provider:'TEST',geometryStatus:'NOT_AVAILABLE'},0,'UNAVAILABLE',[]),a.env.NAVIGATION_TICKET_SECRET);
     const fn=external((url,init)=>{
-      if(url.endsWith('navigation_gps_request')){expect(JSON.parse(String(init?.body))).toEqual({lat:points[2].latitude,lon:points[2].longitude,order:0});return json({response:{result:true}});}
+      if(url.endsWith('navigation_gps_request')){expect(JSON.parse(String(init?.body))).toEqual({lat:points[2].latitude,lon:points[2].longitude,order:1});return json({response:{result:true}});}
       expect(url).toBe(AUDIENCE+'/api/1/vehicles/TEST-VIN');return json({response:{state:'online'}});
     });
     const [p,s]=proof.split('.');

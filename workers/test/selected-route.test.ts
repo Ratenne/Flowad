@@ -6,6 +6,55 @@ import {Sessions} from '../src/repository';
 import {now} from '../src/utils';
 import {issue} from '../src/tickets';
 import {point,finish} from '../src/routing';
+it('serves and caches only signed preview geometry without granting navigation proof',async()=>{
+ const env=config({ROAD_ROUTING_URL:'https://preview.test',FREE_PLAN_MODE:'true'});
+ const points=[point(0,'ORIGIN','출발',37.56,126.97),point(1,'DESTINATION','목적지',37.57,126.98)];
+ const route=finish(points,{legs:[],status:'ESTIMATED_NOT_ROAD_ROUTED',provider:'TEST',geometryStatus:'NOT_AVAILABLE'},0,'UNAVAILABLE',[]);
+ const {selectionToken}=await issueCourseCredentials('dyn-preview',route,env.NAVIGATION_TICKET_SECRET);
+ const callPreview=(body:unknown)=>call('/api/navigation/geometry',body,{env});
+ const snapped=[[126.97,37.56005],[126.98,37.57]];
+ let snapDistance=101;
+ const provider=external(url=>{
+  const params=new URL(url).searchParams;
+  expect(Object.fromEntries(params)).toEqual({steps:'false',geometries:'geojson',overview:'simplified',generate_hints:'false',radiuses:'100;100'});
+  return json({code:'Ok',waypoints:snapped.map(location=>({location,distance:snapDistance})),
+   routes:[{legs:[{duration:180,distance:1800}],geometry:{type:'LineString',coordinates:snapped}}]});
+ });
+ expect((await callPreview({selectionToken:'forged.signature'})).status).toBe(400);
+ expect((await callPreview({selectionToken,latitude:37.56})).status).toBe(400);
+ expect(provider).not.toHaveBeenCalled();
+ expect(await(await callPreview({selectionToken})).json()).toEqual({error:'WAYPOINT_TOO_FAR_FROM_ROAD'});
+ snapDistance=100;
+ const responses=await Promise.all([callPreview({selectionToken}),callPreview({selectionToken})]);
+ const data=await responses[0].json();
+ expect(responses.map(r=>r.status)).toEqual([200,200]);
+ expect(await responses[1].json()).toEqual(data);
+ expect(data).toMatchObject({geometryStatus:'PROVIDER_SIMPLIFIED',legs:[{fromOrder:0,toOrder:1,geometry:[{longitude:126.97,latitude:37.56005},{longitude:126.98,latitude:37.57}]}]});
+ expect(data).not.toHaveProperty('navigationTicket');
+ expect(responses[0].headers.get('Cache-Control')).toBe('no-store');
+ expect(await(await callPreview({selectionToken})).json()).toEqual(data);
+ expect(provider).toHaveBeenCalledTimes(2);
+});
+it('uses provider leg steps when a round trip passes the same waypoint before and after visiting it',async()=>{
+ const env=config({ROAD_ROUTING_URL:'https://preview-loop.test',FREE_PLAN_MODE:'true'});
+ const a=[126.97,37.56],b=[126.98,37.57],c=[126.99,37.58],x=[126.985,37.575];
+ const points=[a,b,c,a].map(([lon,lat],i)=>point(i,['ORIGIN','SCENIC_WAYPOINT','DESTINATION','RETURN'][i],'공개 경유지',lat,lon));
+ const route=finish(points,{legs:[],status:'ESTIMATED_NOT_ROAD_ROUTED',provider:'TEST',geometryStatus:'NOT_AVAILABLE'},0,'UNAVAILABLE',[]);
+ const {selectionToken}=await issueCourseCredentials('dyn-preview-loop',route,env.NAVIGATION_TICKET_SECRET);
+ const segments=[[a,b,x,b],[b,c],[c,b,a]];
+ const provider=external(url=>{
+  const params=new URL(url).searchParams,detailed=params.get('steps')==='true';
+  expect(params.get('overview')).toBe(detailed?'false':'simplified');
+  return json({code:'Ok',waypoints:[a,b,c,a].map(location=>({location,distance:0})),
+   routes:[{geometry:{type:'LineString',coordinates:[a,b,x,b,c,b,a]},
+    legs:segments.map(coordinates=>({duration:360,distance:3600,steps:detailed?[{geometry:{coordinates}}]:[]}))}]});
+ });
+ const response=await call('/api/navigation/geometry',{selectionToken},{env});
+ expect(response.status).toBe(200);
+ expect(await response.json()).toMatchObject({geometryStatus:'PROVIDER_GEOMETRY',
+  legs:segments.map((coordinates,i)=>({fromOrder:i,toOrder:i+1,geometry:coordinates.map(([longitude,latitude])=>({longitude,latitude}))}))});
+ expect(provider).toHaveBeenCalledTimes(2);
+});
 it('preserves the full dynamic itinerary in Tesla preparation without any vehicle command',async()=>{
  const e=config({ROAD_ROUTING_URL:'https://roads.test',TESLA_CLIENT_ID:'public',TESLA_CLIENT_SECRET:'public',TESLA_REDIRECT_URI:'https://flowad.test/api/tesla/callback'});
  const points=[point(0,'ORIGIN','출발',35.1796,129.0756),point(1,'SCENIC_WAYPOINT','해안',35.2,129.2),point(2,'DESTINATION','목적지',35.3,129.25),point(3,'RETURN','복귀',35.1796,129.0756)];

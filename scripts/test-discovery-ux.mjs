@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict';
-import {poiWindow,dynamicTerrain,retryTerrainData} from '../dist/dynamic-terrain.js';
+import {poiWindow,dynamicTerrain,retryTerrainData,terrainResolution} from '../dist/dynamic-terrain.js';
 import {mercator,makeTerrainModel,makeLatestTerrainLoader,hasElevation} from '../dist/terrain-model.js';
 import {actualRoadPoints,previewMarkup} from '../dist/course-preview.js';
 import {connectionSection} from '../dist/ux-presentation.js';
 const point=(name,latitude,longitude,type='SCENIC_WAYPOINT')=>({name,latitude,longitude,type});
 const course=(points,status='ESTIMATED_NOT_ROAD_ROUTED')=>({id:'dyn-ux',name:'비교 코스',lat:points[0].latitude,route:{status,points,legs:[],generatedAt:'test'}});
 const local=course([point('숲길',37.5,127),point('전망대',37.53,127.03),point('호수',37.55,127.02)]);
-const area=poiWindow(local);assert.equal(area.anchors.length,3);assert.equal(area.coverage.representative,false);
+const area=poiWindow(local);assert.equal(area.anchors.length,3);assert.equal(area.coverage.kind,'VISIT_ORDER');
 for(const p of local.route.points){const [x,y]=mercator(p.longitude,p.latitude);assert.ok(x>=area.bounds[0]&&x<=area.bounds[2]&&y>=area.bounds[1]&&y<=area.bounds[3]);}
-const distant=course([point('먼 해안',35.1,129),point('숲길',37.5,127),point('전망대',37.52,127.02)]),representative=poiWindow(distant);
-assert.equal(representative.coverage.representative,true);assert.deepEqual(representative.anchors.map(a=>a.order),[2,3]);assert.ok(previewMarkup(distant).includes('먼 해안'),'All stops remain in the full 2D view');
+const distant=course([
+ {...point('먼 해안',35.1,129,'ORIGIN'),order:0},
+ {...point('전망대',37.52,127.02,'DESTINATION'),order:2},
+ {...point('숲길',37.5,127),order:1}
+]),full=poiWindow(distant);
+assert.deepEqual(full.visits.map(a=>a.order),[0,1,2]);
+assert.equal(full.anchors.length,3);assert.ok(previewMarkup(distant).includes('먼 해안'));
+assert.ok(full.spanMeters>100000);assert.ok(terrainResolution(19000)>terrainResolution(59000));assert.ok(terrainResolution(59000)>terrainResolution(150000));
+assert.ok(terrainResolution(19000,{deviceMemory:4})<terrainResolution(19000));
 const verified=course(local.route.points,'ROAD_ROUTED');assert.deepEqual(actualRoadPoints(verified),[]);assert.match(previewMarkup(verified),/stroke-dasharray/,'Road verification without geometry is still a stop sketch');
 const geometry=local.route.points.slice(0,2);verified.route.legs=[{geometry}];assert.equal(actualRoadPoints(verified).length,2);assert.doesNotMatch(previewMarkup(verified),/stroke-dasharray/);
 assert.match(previewMarkup({...local,name:'<script>alert(1)</script>'}),/&lt;script&gt;/);assert.doesNotMatch(previewMarkup({...local,name:'<script>alert(1)</script>'}),/<script>/);
@@ -31,4 +38,4 @@ const none=connectionSection(local,'none',false);assert.doesNotMatch(none,/data-
 assert.doesNotMatch(connectionSection(local,'pleos',false),/data-native-route|data-tesla-preview/);assert.match(connectionSection(local,'pleos',true),/data-native-route/);
 assert.match(connectionSection(local,'tesla',false,true),/data-tesla-preview/);assert.match(connectionSection(local,'tesla',false,true),/단일 목적지 전송 준비/);assert.doesNotMatch(connectionSection(local,'tesla',false,false),/data-tesla-preview/);
 assert.match(connectionSection(local,'other',false),/data-copy-stops/);assert.doesNotMatch(connectionSection(local,'other',false),/data-tesla-preview/);
-console.log('PASS: all-stop terrain framing, representative clusters, verified-without-geometry separation, DEM sharing/failure/retry, 2D stop sketches and manufacturer-neutral connection contracts.');
+console.log('PASS: all-stop terrain framing and visit order, adaptive resolution, independent verification and geometry, DEM sharing/failure/retry, 2D sketches and manufacturer-neutral connection contracts.');

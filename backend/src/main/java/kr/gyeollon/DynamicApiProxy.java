@@ -26,7 +26,7 @@ public class DynamicApiProxy {
  }
  public boolean configured(){return !base.isBlank();}
  public ResponseEntity<?> post(String path,JsonNode body){
-  if(!java.util.Set.of("/api/recommendations","/api/navigation/verify","/api/navigation/resolve").contains(path))throw new IllegalArgumentException();
+  if(!java.util.Set.of("/api/recommendations","/api/navigation/verify","/api/navigation/resolve","/api/navigation/geometry").contains(path))throw new IllegalArgumentException();
   if(base.isBlank())return ResponseEntity.status(503).body(Map.of("error","DYNAMIC_API_NOT_CONFIGURED"));
   try{
    HttpRequest request=HttpRequest.newBuilder(URI.create(base+path)).timeout(Duration.ofSeconds(50)).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body))).build();

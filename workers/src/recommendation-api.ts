@@ -3,14 +3,20 @@ import {z} from 'zod';
 import type {Bindings} from './types';
 import {recommendation,recommend} from './recommendations';
 import {resolve} from './tickets';
-import {roadVerificationRequest,verifySelected} from './selected-route';
+import {previewRequest,roadVerificationRequest,selectedGeometry,verifySelected} from './selected-route';
 import {Failure,hash,nonce,now} from './utils';
 import {dynamicPolicy} from './dynamic-recommendations';
 import {navigationReadiness} from './navigation-readiness';
 import {recordExperimentTraffic} from './road-keepalive';
 const inFlight=new Map<string,Promise<unknown>>();
-export const recommendationMethods={'/api/recommendations':'POST','/api/navigation/resolve':'POST','/api/navigation/verify':'POST','/api/navigation/readiness':'POST'} as const;
+export const recommendationMethods={'/api/recommendations':'POST','/api/navigation/resolve':'POST','/api/navigation/verify':'POST','/api/navigation/geometry':'POST','/api/navigation/readiness':'POST'} as const;
 export function mountRecommendationApi(app:Hono<Bindings>){
+ app.post('/api/navigation/geometry',async c=>{
+  const input=previewRequest.parse(await c.req.json());
+  const pending=selectedGeometry(input,c.env);
+  if(typeof c.executionCtx?.waitUntil==='function')c.executionCtx.waitUntil(pending.then(()=>undefined,()=>undefined));
+  return c.json(await pending);
+ });
  app.post('/api/navigation/readiness',async c=>{
   const result=await navigationReadiness(c.env);
   if(result.retryAfterSeconds)c.header('Retry-After',String(result.retryAfterSeconds));

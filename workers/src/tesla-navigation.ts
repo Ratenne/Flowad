@@ -1,6 +1,7 @@
 import {z} from 'zod';
-import type {Env,Point,Stop,Plan} from './types';
-import {Failure,hash} from './utils';
+import type {ActiveDestinationObservation,Env,Coordinate,Point,Stop,Plan} from './types';
+import {destinationBaselineMs} from './types';
+import {distance,Failure,hash} from './utils';
 import {resolve} from './tickets';
 import {assessGooglePlace,googlePlaceCoverage} from './google-place-mapping';
 
@@ -16,6 +17,11 @@ export const maxNavigationStops=16;
 export const gpsInsertionOrder=Object.freeze({REPLACE:0,PREPEND:1,APPEND:2} as const);
 export const gpsOrderEvidence={publicImplementation:'Teslemetry/python-tesla-fleet-api',commit:'f7f39c8c2320ee3289a8a0242b3629e355ef532e',officialSdkCrossCheck:'ENUM_AND_COMMAND_ABSENT',officialSemanticsVerified:false} as const;
 const gpsBody=z.object({lat:z.number().min(-90).max(90),lon:z.number().min(-180).max(180),order:z.union([z.literal(0),z.literal(1),z.literal(2)])}).strict();
+export function gpsNavigationCommand(point:{latitude:number;longitude:number},order:0|1|2=gpsInsertionOrder.REPLACE){
+ const body=gpsBody.safeParse({lat:point.latitude,lon:point.longitude,order});
+ if(!body.success)throw new Failure('INVALID_DESTINATION');
+ return {command:'navigation_gps_request',body:body.data} as const;
+}
 const waypointBody=z.object({waypoints:z.string().regex(/^refId:[A-Za-z0-9_-]{10,512}(,refId:[A-Za-z0-9_-]{10,512})*$/)}).strict();
 export function multiCapabilities(env:Env,stops?:Stop[]){
  const featureEnabled=['dry-run','enabled'].includes(env.TESLA_MULTI_STOP_MODE??''),live=env.TESLA_MULTI_STOP_MODE==='enabled'&&env.TESLA_MULTI_STOP_SEND_ENABLED==='true';
@@ -92,7 +98,7 @@ export const navigationAdapters:Record<NavigationStrategy,NavigationCommandAdapt
  }},
  GPS_ORDERED:{strategy:'GPS_ORDERED',command:'navigation_gps_request',serialize(stops){
   validateStops(stops);
-  return stops.map((p,index)=>({command:'navigation_gps_request',body:gpsBody.parse({lat:p.latitude,lon:p.longitude,order:index===0?gpsInsertionOrder.REPLACE:gpsInsertionOrder.APPEND})}));
+  return stops.map((p,index)=>gpsNavigationCommand(p,index===0?gpsInsertionOrder.REPLACE:gpsInsertionOrder.APPEND));
  }}
 };
 export function navigationDryRun(stops:Stop[],strategy:NavigationStrategy,env:Env){
@@ -128,6 +134,31 @@ export type DispatchResult={status:'SENDING'|'API_ACCEPTED'|'API_FAILED';attempt
 export function commandAcceptance(raw:unknown):'ACCEPTED'|'REJECTED'|'UNKNOWN'{
  const r=z.object({response:z.object({result:z.boolean()})}).safeParse(raw);
  return !r.success?'UNKNOWN':r.data.response.result?'ACCEPTED':'REJECTED';
+}
+const destinationCheckMs=120_000;
+const activeDestinationFields=z.object({
+ timestamp:z.number().int(),active_route_latitude:z.number().min(-90).max(90),active_route_longitude:z.number().min(-180).max(180)
+});
+export function observeActiveDestination(driveState:unknown,vehicle:string,at:number):ActiveDestinationObservation|undefined{
+ const result=activeDestinationFields.safeParse(driveState);
+ if(!result.success)return;
+ const {timestamp,active_route_latitude:latitude,active_route_longitude:longitude}=result.data;
+ if(timestamp<=0||timestamp>at||at-timestamp>destinationBaselineMs)return;
+ return {vehicle,observedAt:timestamp,destination:{latitude,longitude}};
+}
+function destinationDistance(active:Coordinate,requested:Coordinate){
+ return distance(active.latitude,active.longitude,requested.latitude,requested.longitude);
+}
+export function destinationBeforeSend(observation:ActiveDestinationObservation|undefined,vehicle:string,stop:Coordinate,at:number){
+ if(!observation||observation.vehicle!==vehicle||at-observation.observedAt>destinationBaselineMs)return;
+ const km=destinationDistance(observation.destination,stop);
+ if(km<=0.025)return 'MATCHED';
+ if(km>0.050)return 'DIFFERENT';
+}
+export function confirmsNewDestination(plan:Plan,observation:ActiveDestinationObservation|undefined,at:number){
+ return !!(observation&&plan.mode!=='MULTI_STOP'&&plan.status==='API_ACCEPTED'&&plan.pending&&plan.acceptedAt!==undefined
+  &&plan.destinationBeforeSend==='DIFFERENT'&&plan.vehicle===observation.vehicle&&at-plan.acceptedAt<=destinationCheckMs
+  &&observation.observedAt>plan.acceptedAt&&destinationDistance(observation.destination,plan.stops[plan.attempted-1])<=0.025);
 }
 // Command-independent transaction engine for a future certified serializer.
 // A checkpoint must succeed before each effect. It never retries or falls back

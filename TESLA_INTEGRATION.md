@@ -4,6 +4,14 @@
 
 # Tesla Fleet API 조사 및 3단계 진행 상태
 
+## 2026-12-02 단일 목적지 GPS 전송
+
+Workers와 Spring의 단일 목적지 전송은 `navigation_gps_request`에 `{"lat":35.8174672,"lon":128.5485979,"order":0}` 형태의 본문을 보낸다. 코스 화면에서는 Navigation Ticket으로 검증한 선택 지점의 좌표, 별도 목적지 미리보기에서는 100m 도로 검증을 통과한 OSRM 스냅 좌표를 사용한다. 주소는 선택 입력이며 Google Place ID가 필요 없다. Tesla 공식 예제에서 사용하는 `order:1`은 요청 형식의 예시다. 단일 전송의 `order:0`은 기존 GPS_ORDERED의 첫 요청과 동일하며 숫자별 의미는 공개 구현과 대조했다. 실차의 내비게이션 화면 동작은 별도 확인이 필요하다. [Tesla 차량 명령](https://developer.tesla.com/docs/fleet-api/endpoints/vehicle-commands#navigation-gps-request) · [Teslemetry 구현 문서](https://github.com/Teslemetry/python-tesla-fleet-api/blob/main/docs/bluetooth_vehicles.md#navigation-dashcam-and-power-commands)
+
+`result:true`는 명령 수락으로 기록한다. 사용자가 기존 차량 위치 조회를 실행해 얻은 `drive_state`에 같은 차량의 시간과 유효한 활성 목적지 좌표가 있을 때만 전후를 대조한다. 전송 전 30초 이내에 요청 지점에서 50m 초과로 떨어진 활성 목적지가 관측되고, 수락 후 2분 안에 25m 이내의 새 활성 목적지가 확인되어야 한다. 이미 같은 목적지였거나 좌표가 누락되면 실제 설정 미확인으로 남는다. 차량 화면에서는 새 경로 안내가 시작됐는지 직접 확인할 수 있다. 기설정 목적지 확인과 사용자의 새 경로 확인은 별도로 표시한다. `vehicle_data_cached`는 `drive_state`를 제공하지 않는다. Fleet Telemetry의 `DestinationLocation`과 `RouteLine`은 위치 권한과 별도 차량·서버 설정이 필요하다. [차량 데이터 엔드포인트](https://developer.tesla.com/docs/fleet-api/endpoints/vehicle-endpoints#vehicle-data) · [Fleet Telemetry 필드](https://developer.tesla.com/docs/fleet-api/fleet-telemetry/available-data) · [Fleet Telemetry 설정](https://developer.tesla.com/docs/fleet-api/fleet-telemetry)
+
+선택 차량 확인, OAuth 및 권한, 온라인 상태 확인, 목적지 교체 동의, 전송 시도 선저장과 중복 차단을 적용한다. 공개 Tesla 명령 프록시에서 GPS 처리 분기를 확인하지 못했다. 구성된 프록시나 Fleet API가 미지원 또는 차량 서명 필요를 반환하면 그 오류를 표시한다. 구성된 프록시를 우회하거나, 검색 명령으로 전환하거나, 실패·타임아웃 후 자동 재전송하지 않는다. 전송과 반영 확인에 추가 폴링·차량 깨우기·Google Places 요청은 발생하지 않는다. [Tesla 프록시 코드](https://github.com/teslamotors/vehicle-command/blob/main/pkg/proxy/command.go)
+
 후속 구현과 실제 검증 진행은 [도로·실차 검증 기록](TESLA_ROAD_VALIDATION.md)을 참조한다. 아래는 이전 단계 기록이다.
 
 2026-10-30 기준. OAuth 서버 및 차량 조회는 구현하고 목 테스트했다. 실제 Tesla 인증·조회는 미검증이다. 내비 전송과 프록시는 구현되지 않았다. 현재 코스는 실제 도로 기반이 아니며 차량에 전송할 수 없다. 인증정보를 소스코드에 넣지 않는다.

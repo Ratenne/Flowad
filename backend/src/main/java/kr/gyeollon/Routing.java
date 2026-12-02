@@ -14,7 +14,9 @@ public class Routing {
     public record Leg(int fromOrder, int toOrder, double distanceKm, int durationSeconds, List<Coordinate> geometry) {}
     public record Route(List<Point> points, List<Leg> legs, double distanceKm, int drivingSeconds, int stopSeconds, int totalSeconds, String status, String provider, String generatedAt, String geometryStatus, String terrainStatus, List<String> warnings) {}
     public interface RoadProvider { ProviderResult route(List<Point> points) throws RoutingFailure; }
-    public record ProviderResult(List<Leg> legs, String status, String provider, String geometryStatus) {}
+    public record ProviderResult(List<Leg> legs, String status, String provider, String geometryStatus,List<Point> snappedPoints) {
+        public ProviderResult(List<Leg> legs,String status,String provider,String geometryStatus){this(legs,status,provider,geometryStatus,List.of());}
+    }
     public static class RoutingFailure extends Exception { public final String code; public RoutingFailure(String code){super(code);this.code=code;} }
     private final JsonNode anchors;
     private final RoadProvider provider;
@@ -53,7 +55,8 @@ public class Routing {
         if(result.legs()==null||result.legs().size()!=1)throw new RoutingFailure("INCOMPLETE_ROUTE");
         var leg=result.legs().get(0);
         if(leg.fromOrder()!=0||leg.toOrder()!=1||!Double.isFinite(leg.distanceKm())||leg.distanceKm()<=0||leg.durationSeconds()<=0||leg.geometry()==null||leg.geometry().size()<2)throw new RoutingFailure("INCOMPLETE_ROUTE");
-        return new Route(points,result.legs(),Math.round(leg.distanceKm()*10)/10.0,leg.durationSeconds(),0,leg.durationSeconds(),result.status(),result.provider(),Instant.now().toString(),result.geometryStatus(),"UNAVAILABLE",List.of("OSM 도로 연결 검증이며 현재 통행 가능 여부는 미확인입니다.","Tesla는 차량 현재 위치에서 경로를 다시 계산합니다."));
+        var verified=result.snappedPoints().isEmpty()?points:result.snappedPoints();
+        return new Route(verified,result.legs(),Math.round(leg.distanceKm()*10)/10.0,leg.durationSeconds(),0,leg.durationSeconds(),result.status(),result.provider(),Instant.now().toString(),result.geometryStatus(),"UNAVAILABLE",List.of("OSM 도로 연결 검증이며 현재 통행 가능 여부는 미확인입니다.","차량에서 목적지와 경로 안내 상태를 확인하세요."));
     }
     static String terrainStatus(String id){
         if(!id.matches("[a-z0-9-]+"))return "UNAVAILABLE";

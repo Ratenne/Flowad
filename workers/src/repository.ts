@@ -1,5 +1,6 @@
 import type { Env, Session } from './types';
 import { decrypt, encrypt, Failure, hash, nonce, now } from './utils';
+import { destinationBaselineMs } from './types';
 
 // D1 primary reads only: no read replication/bookmarks for auth decisions.
 // A bounded lease serializes a browser's token rotation, selection and command plans.
@@ -30,6 +31,7 @@ export class Lease {
   async save(release = false) {
     if (this.deleted) return;
     const plan=this.data.plan;
+    if(this.data.activeDestination&&Date.now()-this.data.activeDestination.observedAt>destinationBaselineMs)delete this.data.activeDestination;
     if(plan?.mode==='MULTI_STOP'&&plan.expires<=now()){
       // Retain the command ledger/pending guard but not expired Google location
       // metadata in a session that an active user might keep renewing.

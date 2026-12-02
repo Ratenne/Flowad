@@ -2746,7 +2746,7 @@
       "path": "/api/tesla/status",
       "status": 200,
       "response": {
-        "message": "전체 경유지 일괄 전송은 미지원입니다. 단일 목적지 교체만 지원합니다.",
+        "message": "단일 목적지 GPS 전송 후 차량 화면에서 경로 안내를 확인하세요.",
         "secure": false,
         "locationReady": false,
         "connection": "NOT_CONNECTED",

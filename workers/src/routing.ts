@@ -155,7 +155,10 @@ export async function roadSimplified(points:Point[],env:Env,signal?:AbortSignal)
  return {...summary,legs,geometryStatus:'PROVIDER_SIMPLIFIED'};
 }
 export async function destination(name: string, lat: number, lng: number, originLat: number, originLng: number, env: Env) {
-  const points=[point(0,'ORIGIN','도로 검증 출발 기준점',originLat,originLng),point(1,'DESTINATION',name,lat,lng)],result=await road(points,env,true);
-  if(result.status!=='ROAD_ROUTED')throw new Failure('ROAD_ROUTE_REQUIRED');
-  return finish(points,result,0,'UNAVAILABLE',['OSM 도로 연결 검증이며 현재 통행 가능 여부는 미확인입니다.','Tesla는 차량 현재 위치에서 경로를 다시 계산합니다.']);
+  const points=[point(0,'ORIGIN','도로 검증 출발 기준점',originLat,originLng),point(1,'DESTINATION',name,lat,lng)];
+  const response=await requestRoad(points,env,true),result=roadResponse(points,response,true);
+  providerReady(env.ROAD_ROUTING_URL!);
+  const snaps=snappedWaypoints(object(response.data));
+  const verified=points.map((p,i)=>({...p,latitude:snaps[i][1],longitude:snaps[i][0],source:'OSRM / OpenStreetMap',verification:'PROVIDER_SNAP_ACCESS_UNVERIFIED'}));
+  return finish(verified,result,0,'UNAVAILABLE',['OSM 도로 연결 검증이며 현재 통행 가능 여부는 미확인입니다.','차량에서 목적지와 경로 안내 상태를 확인하세요.']);
 }

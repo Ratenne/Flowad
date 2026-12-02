@@ -3,6 +3,8 @@ import { authenticated,call,config,external,json } from './helpers';
 import { Sessions,cleanup } from '../src/repository';
 import { hash,now } from '../src/utils';
 import { AUDIENCE,TOKEN } from '../src/tesla-client';
+import {finish,point} from '../src/routing';
+import {issue} from '../src/tickets';
 const oauth=()=>config({TESLA_CLIENT_ID:'mock-client',TESLA_CLIENT_SECRET:'mock-secret',TESLA_REDIRECT_URI:'https://flowad.test/api/tesla/callback',FRONTEND_URL:'https://flowad.test/'});
 const token={access_token:'mock-access',refresh_token:'mock-refresh',expires_in:3600,scope:'openid offline_access vehicle_device_data vehicle_location vehicle_cmds'};
 async function login(){const a=await authenticated({tokens:undefined},oauth());const r=await a.post('authorize?location=true&commands=true&returnTo=check');const d=await r.json() as {url:string};return{...a,state:new URL(d.url).searchParams.get('state')!,url:d.url};}
@@ -131,16 +133,128 @@ describe('navigation commands: mocked side effects only',()=>{
   });
   it('requires replacement approval, persists one attempt, separates API acceptance and user confirmation',async()=>{
     const a=await planned();expect(await(await a.post('navigation/send',{planId:'plan',order:1,replaceDestination:false})).json()).toEqual({error:'DESTINATION_REPLACEMENT_NOT_CONFIRMED'});
-    let commands=0;external((url,init)=>{if(url.endsWith('navigation_request')){commands++;const body=JSON.parse(String(init?.body));expect(body).toMatchObject({type:'share_ext_content_raw',value:{'android.intent.extra.TEXT':'37,127'}});return json({response:{result:true}});}return json({response:{state:'online'}});});
-    const r=await a.post('navigation/send',{planId:'plan',order:1,replaceDestination:true});expect(await r.json()).toMatchObject({status:'API_ACCEPTED',commandStatus:'COMMAND_SENT',navigationStatus:'NAVIGATION_NOT_CONFIRMED',automaticallyVerified:false,requiresVehicleCheck:true});
+    let commands=0;const api=external((url,init)=>{if(url.endsWith('navigation_gps_request')){commands++;expect(JSON.parse(String(init?.body))).toEqual({lat:37,lon:127,order:0});return json({response:{result:true}});}expect(url).toBe(AUDIENCE+'/api/1/vehicles/TEST-VIN');return json({response:{state:'online'}});});
+    const r=await a.post('navigation/send',{planId:'plan',order:1,replaceDestination:true});expect(await r.json()).toMatchObject({status:'API_ACCEPTED',commandStatus:'COMMAND_API_ACCEPTED',navigationStatus:'NAVIGATION_NOT_CONFIRMED',automaticallyVerified:false,requiresVehicleCheck:true});
     expect(await(await a.post('navigation/send',{planId:'plan',order:1,replaceDestination:true})).json()).toEqual({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND'});expect(commands).toBe(1);
     expect(await(await a.post('vehicles')).json()).toEqual({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND'});
     const confirmed=await a.post('navigation/confirm',{planId:'plan',order:1,matched:true});expect(await confirmed.json()).toMatchObject({navigationStatus:'NAVIGATION_CONFIRMED',confirmationSource:'USER_REPORTED',automaticallyVerified:false});
+    expect(api).toHaveBeenCalledTimes(2);
   });
   it('keeps uncertain command result pending across requests, preventing a second send or new preview',async()=>{
-    const a=await planned();const fn=external(url=>{if(url.endsWith('navigation_request'))throw new Error('network lost');return json({response:{state:'online'}});});
-    const r=await a.post('navigation/send',{planId:'plan',order:1,replaceDestination:true});expect(await r.json()).toMatchObject({status:'API_FAILED',error:'COMMAND_RESULT_UNKNOWN',requiresVehicleCheck:true});
+    const a=await planned();const fn=external(url=>{if(url.endsWith('navigation_gps_request'))throw new Error('network lost');return json({response:{state:'online'}});});
+    const r=await a.post('navigation/send',{planId:'plan',order:1,replaceDestination:true});expect(await r.json()).toMatchObject({commandStatus:'COMMAND_RESULT_UNKNOWN',error:'COMMAND_RESULT_UNKNOWN',requiresVehicleCheck:true});
     const preview=await a.post('navigation/preview',{});expect(await preview.json()).toMatchObject({planId:'plan',requiresVehicleCheck:true});await a.post('navigation/send',{planId:'plan',order:1,replaceDestination:true});expect(fn).toHaveBeenCalledTimes(2);
   });
   it('recovers a crash after persisted SENDING as an unresolved command',async()=>{const a=await planned(),l=await new Sessions(a.env).open(a.id);Object.assign(l.data.plan!,{status:'SENDING',pending:true,attempted:1});await l.save(true);expect(await(await a.post('navigation/send',{planId:'plan',order:1,replaceDestination:true})).json()).toEqual({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND'});});
+  it('uses the OSRM snap for a standalone destination rather than the unsnapped search point',async()=>{
+    const a=await authenticated({},config({...oauth(),ROAD_ROUTING_URL:'https://roads.test'}));
+    const target=[129.2133,35.19612],origin=[129.0756,35.1796];
+    const requests=external((url,init)=>{
+      if(url.startsWith('https://roads.test/')){
+        expect(new URL(url).searchParams.get('radiuses')).toBe('100;100');
+        return json({code:'Ok',waypoints:[{location:origin,distance:0},{location:target,distance:15}],routes:[{legs:[{distance:1000,duration:60,steps:[{geometry:{coordinates:[origin,target]}}]}]}]});
+      }
+      if(url.endsWith('navigation_gps_request')){expect(JSON.parse(String(init?.body))).toEqual({lat:target[1],lon:target[0],order:0});return json({response:{result:true}});}
+      expect(url).toBe(AUDIENCE+'/api/1/vehicles/TEST-VIN');return json({response:{state:'online'}});
+    });
+    const preview=await(await a.post('navigation/destination/preview',{name:'Public destination',latitude:35.19602,longitude:129.2132,originLatitude:origin[1],originLongitude:origin[0]})).json() as {planId:string};
+    expect(preview).toMatchObject({stops:[{latitude:target[1],longitude:target[0]}]});
+    expect(await(await a.post('navigation/send',{planId:preview.planId,order:1,replaceDestination:true})).json()).toMatchObject({status:'API_ACCEPTED'});
+    expect(requests).toHaveBeenCalledTimes(3);
+  });
+  it('sends the chosen point from valid signed road proof without another OSRM or Places request',async()=>{
+    const a=await authenticated({},config({...oauth(),GOOGLE_PLACE_MAPPING_ENABLED:'true',GOOGLE_PLACES_KEY:'mock-only'}));
+    const points=[point(0,'ORIGIN','Origin',35,128),point(1,'SCENIC_WAYPOINT','Scenic point',35.1,128.1),point(2,'DESTINATION','Destination',35.8174672,128.5485979)];
+    const legs=points.slice(1).map((_,i)=>({fromOrder:i,toOrder:i+1,distanceKm:1,durationSeconds:60,geometry:null}));
+    const proof=await issue('dyn-mock-gps',finish(points,{legs,status:'ROAD_ROUTED',provider:'TEST',geometryStatus:'NOT_AVAILABLE'},0,'UNAVAILABLE',[]),a.env.NAVIGATION_TICKET_SECRET);
+    const fn=external((url,init)=>{
+      if(url.endsWith('navigation_gps_request')){expect(JSON.parse(String(init?.body))).toEqual({lat:points[2].latitude,lon:points[2].longitude,order:0});return json({response:{result:true}});}
+      expect(url).toBe(AUDIENCE+'/api/1/vehicles/TEST-VIN');return json({response:{state:'online'}});
+    });
+    const [p,s]=proof.split('.');
+    expect(await(await a.post('navigation/preview',{ticket:(p[0]==='a'?'b':'a')+p.slice(1)+'.'+s})).json()).toMatchObject({error:'INVALID_TICKET'});
+    const prepared=await call('/api/navigation/verify',{ticket:proof,reuseRoadProof:true},{env:a.env});
+    expect(await prepared.json()).toMatchObject({navigationTicket:proof,expiresAt:expect.any(Number),route:{points}});
+    const route=await(await a.post('navigation/preview',{ticket:proof})).json() as {planId:string};
+    expect(fn).not.toHaveBeenCalled();
+    expect(await(await a.post('navigation/send',{planId:route.planId,order:2,replaceDestination:true,latitude:0,longitude:0})).json()).toMatchObject({status:'API_ACCEPTED'});
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+  it('blocks invalid coordinates without sending a request',async()=>{
+    const a=await planned(),l=await new Sessions(a.env).open(a.id);l.data.plan!.stops[0].longitude=181;await l.save(true);
+    const fn=external(()=>json({}));
+    expect(await(await a.post('navigation/send',{planId:'plan',order:1,replaceDestination:true})).json()).toEqual({error:'INVALID_DESTINATION'});
+    expect(fn).not.toHaveBeenCalled();
+  });
+  it('records a Tesla rejection and prevents another send of the same plan',async()=>{
+    const a=await planned();
+    const fn=external(url=>json({response:url.endsWith('navigation_gps_request')?{result:false}:{state:'online'}}));
+    const send=()=>a.post('navigation/send',{planId:'plan',order:1,replaceDestination:true});
+    expect(await(await send()).json()).toMatchObject({commandStatus:'COMMAND_FAILED',error:'COMMAND_REJECTED',requiresVehicleCheck:false});
+    expect(await(await send()).json()).toMatchObject({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND'});
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+  it('locks out a simultaneous single-destination send while the first command is in flight',async()=>{
+    const a=await planned();
+    let entered!:()=>void,release!:()=>void;
+    const enteredCommand=new Promise<void>(resolve=>{entered=resolve;});
+    const waiting=new Promise<void>(resolve=>{release=resolve;});
+    const fn=external(async url=>{
+      if(!url.endsWith('navigation_gps_request'))return json({response:{state:'online'}});
+      entered();await waiting;
+      return json({response:{result:true}});
+    });
+    const send=()=>a.post('navigation/send',{planId:'plan',order:1,replaceDestination:true});
+    const first=send();
+    try{
+      await enteredCommand;
+      expect(await(await send()).json()).toMatchObject({error:'SESSION_BUSY'});
+    }finally{release();}
+    expect(await(await first).json()).toMatchObject({commandStatus:'COMMAND_API_ACCEPTED'});
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+  it('keeps a command timeout unresolved and never retries the POST',async()=>{
+    const a=await planned();vi.useFakeTimers();
+    try{
+      const fn=external((url,init)=>url.endsWith('navigation_gps_request')?new Promise((_resolve,reject)=>{
+        init?.signal?.addEventListener('abort',()=>reject(new Error('aborted')));
+      }):json({response:{state:'online'}}));
+      const send=a.post('navigation/send',{planId:'plan',order:1,replaceDestination:true});
+      await vi.advanceTimersByTimeAsync(11000);
+      expect(await(await send).json()).toMatchObject({commandStatus:'COMMAND_RESULT_UNKNOWN',error:'COMMAND_TIMEOUT',requiresVehicleCheck:true});
+      expect(fn).toHaveBeenCalledTimes(2);
+    }finally{vi.useRealTimers();}
+  });
+  it.each(['different','already active','missing baseline','stale sample','different result','failed lookup'] as const)(
+    'uses only the existing consented location request to check destination changes (%s)',async scenario=>{
+      const a=await planned();vi.useFakeTimers({toFake:['Date']});
+      try{
+        const at=Date.now();
+        const drive=(fields:Record<string,unknown>)=>json({response:{drive_state:{latitude:37.1,longitude:127.1,timestamp:Date.now(),...fields}}});
+        const target={active_route_latitude:37,active_route_longitude:127};
+        let after=false;
+        const fn=external(url=>{
+          if(url.endsWith('navigation_gps_request'))return json({response:{result:true}});
+          if(!url.endsWith('location_data'))return json({response:{state:'online'}});
+          if(!after)return drive(scenario==='missing baseline'?{}:scenario==='already active'?target:{active_route_latitude:36,active_route_longitude:126});
+          if(scenario==='failed lookup')return json({},503);
+          return drive(scenario==='stale sample'?{...target,timestamp:at}:scenario==='different result'?{...target,active_route_latitude:36}:target);
+        });
+        expect((await a.post('location')).status).toBe(200);
+        vi.setSystemTime(at+1000);
+        const sent=await(await a.post('navigation/send',{planId:'plan',order:1,replaceDestination:true})).json();
+        expect(sent).toMatchObject({status:'API_ACCEPTED',navigationStatus:'NAVIGATION_NOT_CONFIRMED'});
+        expect(fn).toHaveBeenCalledTimes(4);
+        if(scenario==='already active')expect(sent).toMatchObject({destinationAlreadyActive:true});
+        after=true;vi.setSystemTime(at+2000);
+        const checked=await(await a.post('location')).json();
+        expect(fn).toHaveBeenCalledTimes(6);
+        if(scenario==='different')expect(checked).toMatchObject({navigationConfirmation:{automaticallyVerified:true,confirmationSource:'VEHICLE_DATA',navigationStatus:'NAVIGATION_CONFIRMED',requiresVehicleCheck:false}});
+        else{
+          expect(checked).not.toHaveProperty('navigationConfirmation');
+          const result=await(await a.post('navigation/confirm',{planId:'plan',order:1,matched:scenario==='already active'})).json();
+          expect(result).toMatchObject({navigationStatus:'NAVIGATION_NOT_CONFIRMED',automaticallyVerified:false});
+        }
+      }finally{vi.useRealTimers();}
+    });
 });

@@ -12,6 +12,8 @@ import java.security.SecureRandom;
 
 /** Request-scoped OAuth and vehicle operations. Secrets and identifiers never leave the server. */
 public class TeslaIntegration {
+ private static final String GPS_COMMAND="navigation_gps_request";
+ private static final long DESTINATION_BASELINE_MS=30_000;
  public static final String AUDIENCE="https://fleet-api.prd.na.vn.cloud.tesla.com";
  public static final String AUTHORIZE="https://auth.tesla.com/oauth2/v3/authorize";
  public static final String TOKEN="https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token";
@@ -27,10 +29,13 @@ public class TeslaIntegration {
   private String state; private Instant stateExpiry; private Tokens tokens;
   private boolean commands,requestedCommands,locationGranted,requestedLocation;
   private final Map<String,String> vehicles=new HashMap<>(); private String selected,lastVehicle;
+  private ActiveDestination activeDestination;
   @Override public String toString(){return "[redacted]";}
  }
  public record Vehicle(String id,String name,String state) {}
  public record Reading(String status, Integer batteryPercent, Double estimatedRangeKm, Long observedAt, boolean stale, Double latitude, Double longitude, String locationStatus) { @Override public String toString(){return "[redacted vehicle data]";} }
+ private record ActiveDestination(String vehicle,long observedAt,Routing.Coordinate point) {}
+ enum DestinationBaseline { MATCHED, DIFFERENT, UNKNOWN }
  private final String clientId,secret,redirect; private final Gateway gateway; private final Clock clock; private final SecureRandom random=new SecureRandom();
  public TeslaIntegration(String id,String secret,String redirect,Gateway gateway,Clock clock){this.clientId=id;this.secret=secret;this.redirect=redirect;this.gateway=gateway;this.clock=clock;}
  static String enc(String s){return URLEncoder.encode(s,StandardCharsets.UTF_8);}
@@ -50,13 +55,13 @@ public class TeslaIntegration {
    JsonNode data=gateway.token(Map.of("grant_type","authorization_code","client_id",clientId,"client_secret",secret,"redirect_uri",redirect,"audience",AUDIENCE,"code",code));
    s.tokens=readTokens(data);s.commands=s.requestedCommands&&hasScope(data,"vehicle_cmds");
    s.locationGranted=s.requestedLocation&&hasScope(data,"vehicle_location");
-   s.requestedCommands=false;s.requestedLocation=false;s.vehicles.clear();s.selected=null;
+   s.requestedCommands=false;s.requestedLocation=false;s.vehicles.clear();s.selected=null;s.activeDestination=null;
   }
  }
  private Tokens readTokens(JsonNode data)throws Failure {String a=data.path("access_token").asText(""),r=data.path("refresh_token").asText("");long n=data.path("expires_in").asLong(0);if(a.isBlank()||r.isBlank()||n<=0)throw new Failure("TOKEN_RESPONSE_INVALID");return new Tokens(a,r,clock.instant().plusSeconds(n));}
  private static boolean hasScope(JsonNode data,String scope){return !data.has("scope")||Arrays.asList(data.path("scope").asText("").split("\\s+")).contains(scope);}
- private String access(Session s)throws Failure {if(s.tokens==null)throw new Failure("NOT_CONNECTED");if(!clock.instant().isBefore(s.tokens.expires.minusSeconds(30))){try{JsonNode data=gateway.token(Map.of("grant_type","refresh_token","client_id",clientId,"refresh_token",s.tokens.refresh));s.tokens=readTokens(data);s.locationGranted=s.locationGranted&&hasScope(data,"vehicle_location");}catch(Failure e){if("REAUTH_REQUIRED".equals(e.code)||"TOKEN_RESPONSE_INVALID".equals(e.code)){s.tokens=null;s.vehicles.clear();s.selected=null;throw new Failure("REAUTH_REQUIRED");}throw e;}}return s.tokens.access;}
- public void disconnect(Session s){synchronized(s){s.state=null;s.stateExpiry=null;s.tokens=null;s.vehicles.clear();s.selected=null;s.lastVehicle=null;}}
+ private String access(Session s)throws Failure {if(s.tokens==null)throw new Failure("NOT_CONNECTED");if(!clock.instant().isBefore(s.tokens.expires.minusSeconds(30))){try{JsonNode data=gateway.token(Map.of("grant_type","refresh_token","client_id",clientId,"refresh_token",s.tokens.refresh));s.tokens=readTokens(data);s.locationGranted=s.locationGranted&&hasScope(data,"vehicle_location");s.commands=s.commands&&hasScope(data,"vehicle_cmds");if(!s.locationGranted)s.activeDestination=null;}catch(Failure e){if("REAUTH_REQUIRED".equals(e.code)||"TOKEN_RESPONSE_INVALID".equals(e.code)){s.tokens=null;s.vehicles.clear();s.selected=null;s.activeDestination=null;throw new Failure("REAUTH_REQUIRED");}throw e;}}return s.tokens.access;}
+ public void disconnect(Session s){synchronized(s){s.state=null;s.stateExpiry=null;s.tokens=null;s.vehicles.clear();s.selected=null;s.lastVehicle=null;s.activeDestination=null;}}
  public boolean connected(Session s){synchronized(s){return s.tokens!=null;}}
  public boolean locationReady(Session s){synchronized(s){return s.tokens!=null&&s.locationGranted&&s.vehicles.containsKey(s.selected);}}
  private Failure stageFailure(String stage,Failure e){return switch(e.code){case "NO_DATA"->new Failure(stage+"_ENDPOINT_UNAVAILABLE");case "PERMISSION_DENIED"->new Failure(stage+"_PERMISSION_DENIED");case "SERVICE_UNAVAILABLE"->new Failure(stage+"_SERVICE_UNAVAILABLE");case "REQUEST_FAILED"->new Failure(stage+"_REQUEST_FAILED");default->e;};}
@@ -77,7 +82,7 @@ public class TeslaIntegration {
   var previous=new HashMap<>(s.vehicles);s.lastVehicle=previous.getOrDefault(s.selected,s.lastVehicle);
   s.vehicles.clear();s.selected=null;List<Vehicle> result=new ArrayList<>();for(JsonNode v:list){String vin=v.path("vin").asText("");if(vin.isBlank()){s.vehicles.clear();throw new Failure("INVALID_RESPONSE");}String id=previous.entrySet().stream().filter(e->e.getValue().equals(vin)).map(Map.Entry::getKey).findFirst().orElseGet(this::nonce);s.vehicles.put(id,vin);if(vin.equals(s.lastVehicle))s.selected=id;result.add(new Vehicle(id,v.path("display_name").asText("Tesla"),v.path("state").asText("unknown")));}return List.copyOf(result);
  }}
- public void select(Session s,String id)throws Failure{synchronized(s){if(!s.vehicles.containsKey(id))throw new Failure("INVALID_VEHICLE");s.selected=id;s.lastVehicle=s.vehicles.get(id);}}
+ public void select(Session s,String id)throws Failure{synchronized(s){if(!s.vehicles.containsKey(id))throw new Failure("INVALID_VEHICLE");s.selected=id;s.lastVehicle=s.vehicles.get(id);s.activeDestination=null;}}
  public Reading reading(Session s)throws Failure{synchronized(s){if(s.selected==null||!s.vehicles.containsKey(s.selected))throw new Failure("NO_VEHICLE_SELECTED");JsonNode data;
   try{data=gateway.get("/api/1/vehicles/"+enc(s.vehicles.get(s.selected))+"/vehicle_data_cached",access(s));}catch(Failure e){handleFailure(s,e);throw e;}
   JsonNode c=data.path("response").path("charge_state");if(c.isMissingNode()||c.isNull())return new Reading("NO_DATA",null,null,null,true,null,null,"NOT_REQUESTED");
@@ -85,6 +90,7 @@ public class TeslaIntegration {
   return new Reading("CACHED",battery,range,at,at==null||clock.instant().toEpochMilli()-at>15*60*1000,null,null,"NOT_AVAILABLE_IN_CACHED_DATA");
  }}
  public Reading location(Session s)throws Failure {synchronized(s){
+  s.activeDestination=null;
   if(s.tokens==null)throw new Failure("NOT_CONNECTED");
   if(!s.locationGranted)throw new Failure("PERMISSION_DENIED");
   if(s.selected==null||!s.vehicles.containsKey(s.selected)){
@@ -101,21 +107,49 @@ public class TeslaIntegration {
    if(!data.path("latitude").isNumber()||!data.path("longitude").isNumber())throw new Failure("LOCATION_UNAVAILABLE");
    double lat=data.path("latitude").asDouble(),lon=data.path("longitude").asDouble();if(!Double.isFinite(lat)||!Double.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180)throw new Failure("LOCATION_UNAVAILABLE");
    Long at=data.path("timestamp").isNumber()?data.path("timestamp").asLong():null;
+   if(at!=null&&at>0&&at<=clock.millis()&&clock.millis()-at<=DESTINATION_BASELINE_MS){
+    JsonNode destinationLat=data.path("active_route_latitude"),destinationLon=data.path("active_route_longitude");
+    if(destinationLat.isNumber()&&destinationLon.isNumber()){
+     double x=destinationLat.asDouble(),y=destinationLon.asDouble();
+     if(Double.isFinite(x)&&Double.isFinite(y)&&Math.abs(x)<=90&&Math.abs(y)<=180)
+      s.activeDestination=new ActiveDestination(s.selected,at,new Routing.Coordinate(x,y));
+    }
+   }
    return new Reading("LIVE",null,null,at,at==null||clock.instant().toEpochMilli()-at>15*60*1000,lat,lon,"AVAILABLE");
   }catch(Failure e){handleFailure(s,e);throw e;}
  }}
- private void handleFailure(Session s,Failure e){if("REAUTH_REQUIRED".equals(e.code)){s.tokens=null;s.vehicles.clear();s.selected=null;}}
+ private void handleFailure(Session s,Failure e){if("REAUTH_REQUIRED".equals(e.code)){s.tokens=null;s.vehicles.clear();s.selected=null;s.activeDestination=null;}}
+ private ActiveDestination freshDestination(Session s,String vehicle){
+  var active=s.activeDestination;
+  if(active!=null&&clock.millis()-active.observedAt()>DESTINATION_BASELINE_MS){s.activeDestination=null;return null;}
+  return s.locationGranted&&active!=null&&vehicle.equals(s.selected)&&vehicle.equals(active.vehicle())?active:null;
+ }
+ private static double destinationDistance(ActiveDestination active,VehicleNavigationAdapter.Stop stop){
+  return Application.distance(active.point().latitude(),active.point().longitude(),stop.latitude(),stop.longitude());
+ }
+ DestinationBaseline destinationBaseline(Session s,String vehicle,VehicleNavigationAdapter.Stop stop){synchronized(s){
+  var active=freshDestination(s,vehicle);
+  if(active==null)return DestinationBaseline.UNKNOWN;
+  double km=destinationDistance(active,stop);
+  return km<=.025?DestinationBaseline.MATCHED:km>.050?DestinationBaseline.DIFFERENT:DestinationBaseline.UNKNOWN;
+ }}
+ boolean observesNewDestination(Session s,String vehicle,VehicleNavigationAdapter.Stop stop,long acceptedAt){synchronized(s){
+  var active=freshDestination(s,vehicle);
+  return active!=null&&clock.millis()-acceptedAt<=120_000&&active.observedAt()>acceptedAt&&destinationDistance(active,stop)<=.025;
+ }}
  public String selected(Session s)throws Failure{synchronized(s){if(s.selected==null)throw new Failure("NO_VEHICLE_SELECTED");return s.selected;}}
- public String sendDestination(Session s,VehicleNavigationAdapter.Stop stop)throws Failure{synchronized(s){
+ public String sendDestination(Session s,VehicleNavigationAdapter.Stop stop,long expiresAt)throws Failure{synchronized(s){
   if(stop==null||!Double.isFinite(stop.latitude())||!Double.isFinite(stop.longitude())||
       Math.abs(stop.latitude())>90||Math.abs(stop.longitude())>180)throw new Failure("INVALID_DESTINATION");
   if(!s.commands)throw new Failure("COMMAND_PERMISSION_REQUIRED");
   String vin=s.vehicles.get(selected(s));if(vin==null)throw new Failure("NO_VEHICLE_SELECTED");
   String token=access(s),base="/api/1/vehicles/"+enc(vin);
+  if(!s.commands)throw new Failure("COMMAND_PERMISSION_REQUIRED");
   try{
    JsonNode info=gateway.get(base,token).path("response");
    if(!"online".equals(info.path("state").asText()))throw new Failure("OFFLINE_OR_ASLEEP");
-   JsonNode result=gateway.command(base+"/command/navigation_request",token,Map.of("type","share_ext_content_raw","value",Map.of("android.intent.extra.TEXT",stop.navigationText()),"locale","ko-KR","timestamp_ms",Long.toString(clock.millis())));
+   if(clock.millis()>=expiresAt)throw new Failure("PLAN_EXPIRED");
+   JsonNode result=gateway.command(base+"/command/"+GPS_COMMAND,token,Map.of("lat",stop.latitude(),"lon",stop.longitude(),"order",0));
    if(!result.path("response").path("result").isBoolean())return "UNKNOWN";
    return result.path("response").path("result").asBoolean()?"REQUEST_ACCEPTED":"FAILED";
   }catch(Failure e){handleFailure(s,e);throw e;}
@@ -126,8 +160,7 @@ public class TeslaIntegration {
   public HttpGateway(ObjectMapper mapper){this(mapper,"");}
   public HttpGateway(ObjectMapper mapper,String commandBase){this.mapper=mapper;this.commandBase=commandBase.replaceAll("/+$","");if(!commandBase.isBlank()){URI u=URI.create(this.commandBase);if(!"https".equals(u.getScheme())||u.getHost()==null||u.getUserInfo()!=null||u.getQuery()!=null||!u.getPath().isEmpty())throw new IllegalArgumentException("TESLA_COMMAND_PROXY_URL must be an HTTPS origin");}}
   public JsonNode command(String path,String token,Map<String,Object> body)throws Failure{
-   // navigation_request is a REST exception in Tesla's official proxy.
-   if(!path.endsWith("/command/navigation_request"))throw new Failure("UNSUPPORTED_COMMAND");
+   if(!path.matches("/api/1/vehicles/[^/]+/command/"+GPS_COMMAND))throw new Failure("UNSUPPORTED_COMMAND");
    try{return send(HttpRequest.newBuilder(URI.create((commandBase.isBlank()?AUDIENCE:commandBase)+path)).timeout(Duration.ofSeconds(15)).header("Authorization","Bearer "+token).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body))).build());}catch(Failure e){throw e;}catch(Exception e){throw new Failure("COMMAND_RESULT_UNKNOWN");}
   }
   public JsonNode token(Map<String,String> fields)throws Failure{String body=fields.entrySet().stream().map(e->enc(e.getKey())+"="+enc(e.getValue())).reduce((a,b)->a+"&"+b).orElse("");return send(HttpRequest.newBuilder(URI.create(TOKEN)).timeout(Duration.ofSeconds(10)).header("Content-Type","application/x-www-form-urlencoded").POST(HttpRequest.BodyPublishers.ofString(body)).build());}
@@ -135,9 +168,15 @@ public class TeslaIntegration {
   // Keep upstream status categories without logging response bodies, tokens or identifiers.
   static void checkStatus(int status,String path)throws Failure{if(status==401)throw new Failure("REAUTH_REQUIRED");if(status==403)throw new Failure("PERMISSION_DENIED");if(status==404)throw new Failure("NO_DATA");if(status==412)throw new Failure(path.endsWith("/vehicle_data_cached")?"NO_DATA":"PRECONDITION_FAILED");if(status==402)throw new Failure("PAYMENT_REQUIRED");if(status==421)throw new Failure("INCORRECT_REGION");if(status==408||status==429||status>=500)throw new Failure("SERVICE_UNAVAILABLE");if(status<200||status>=300)throw new Failure("REQUEST_FAILED");}
   private JsonNode send(HttpRequest request)throws Failure{
-   boolean command=request.uri().getPath().endsWith("/command/navigation_request");
+   boolean command=request.uri().getPath().endsWith("/command/"+GPS_COMMAND);
    try{
     var response=http.send(request,HttpResponse.BodyHandlers.ofString());
+    if(command&&response.statusCode()==400){
+     var body=mapper.readTree(response.body());
+     String error=body==null?"":body.path("error").asText("");
+     if("invalid_command".equals(error))throw new Failure("UNSUPPORTED_COMMAND");
+     if(error.startsWith("Tesla Vehicle Command Protocol required"))throw new Failure("COMMAND_PROTOCOL_REQUIRED");
+    }
     checkStatus(response.statusCode(),request.uri().getPath());
     var result=mapper.readTree(response.body());
     if(result==null)throw new Failure(command?"COMMAND_RESULT_UNKNOWN":"SERVICE_UNAVAILABLE");

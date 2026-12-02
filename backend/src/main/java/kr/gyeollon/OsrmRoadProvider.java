@@ -35,11 +35,14 @@ public class OsrmRoadProvider implements Routing.RoadProvider {
   if(!"Ok".equals(root.path("code").asText()))throw new Routing.RoutingFailure("NO_ROAD_ROUTE");
   JsonNode waypoints=root.path("waypoints"),legs=root.path("routes").path(0).path("legs");
   if(!waypoints.isArray()||waypoints.size()!=points.size()||!legs.isArray()||legs.size()!=points.size()-1)throw new Routing.RoutingFailure("INCOMPLETE_ROUTE");
+  var snapped=new ArrayList<Routing.Point>();
   for(int i=0;i<points.size();i++){
    JsonNode w=waypoints.get(i),xy=w.path("location");double d=number(w.path("distance"));
    if(d<0||d>100||!xy.isArray()||xy.size()!=2)throw new Routing.RoutingFailure("WAYPOINT_TOO_FAR_FROM_ROAD");
    double lon=number(xy.get(0)),lat=number(xy.get(1));Routing.validCoordinate(lat,lon);
-   if(Application.distance(lat,lon,points.get(i).latitude(),points.get(i).longitude())>.101)throw new Routing.RoutingFailure("WAYPOINT_TOO_FAR_FROM_ROAD");
+   var point=points.get(i);
+   if(Application.distance(lat,lon,point.latitude(),point.longitude())>.101)throw new Routing.RoutingFailure("WAYPOINT_TOO_FAR_FROM_ROAD");
+   snapped.add(new Routing.Point(point.order(),point.type(),point.name(),lat,lon,"OSRM / OpenStreetMap","PROVIDER_SNAP_ACCESS_UNVERIFIED",point.originalSnapDistanceMeters()));
   }
   List<Routing.Leg> result=new ArrayList<>();
   for(int i=0;i<legs.size();i++){
@@ -55,7 +58,7 @@ public class OsrmRoadProvider implements Routing.RoadProvider {
    if(Application.distance(first.latitude(),first.longitude(),points.get(i).latitude(),points.get(i).longitude())>.15||Application.distance(last.latitude(),last.longitude(),points.get(i+1).latitude(),points.get(i+1).longitude())>.15)throw new Routing.RoutingFailure("INCOMPLETE_ROUTE");
    result.add(new Routing.Leg(i,i+1,meters/1000,(int)Math.ceil(seconds),List.copyOf(geometry)));
   }
-  return new Routing.ProviderResult(List.copyOf(result),"ROAD_ROUTED","OSRM / OpenStreetMap","PROVIDER_GEOMETRY");
+  return new Routing.ProviderResult(List.copyOf(result),"ROAD_ROUTED","OSRM / OpenStreetMap","PROVIDER_GEOMETRY",List.copyOf(snapped));
  }
  private static double number(JsonNode n)throws Routing.RoutingFailure{if(n==null||!n.isNumber()||!Double.isFinite(n.asDouble()))throw new Routing.RoutingFailure("INVALID_PROVIDER_RESPONSE");return n.asDouble();}
 }

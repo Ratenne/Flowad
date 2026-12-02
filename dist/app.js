@@ -701,6 +701,13 @@ $('#teslaLocation').addEventListener('click',async()=>{
   if(revision!==locationRevision)return;
   const location=teslaLocationFromReading(d,15*60*1000);
   $('#teslaData').textContent='차량 위치 확인 · '+new Date(d.observedAt).toLocaleString('ko-KR');
+  if(d.navigationConfirmation?.confirmationSource==='VEHICLE_DATA'){
+   const result=d.navigationConfirmation;
+   $('#teslaData').textContent+=' · 새 활성 목적지 확인';
+   const output=$('#teslaNavigationPreview');
+   if(output&&navigationPlan?.planId===result.planId)renderTeslaCommand(output,result);
+   toast('차량 데이터에서 활성 목적지가 '+result.destination+'(으)로 바뀐 것을 확인했어요.');
+  }
   applyLocation(location);
   if($('#settingsDialog').open)$('#settingsDialog').close();
   if($('#locationDialog').open)$('#locationDialog').close();
@@ -854,6 +861,9 @@ const navigationErrors={
  DUPLICATE_OR_UNCONFIRMED_COMMAND:'이미 요청한 명령입니다. 차량 화면을 먼저 확인하세요.',
  OFFLINE_OR_ASLEEP:'차량이 오프라인 또는 절전 상태입니다.',
  COMMAND_REJECTED:'Tesla API가 명령을 거부했습니다.',
+ UNSUPPORTED_COMMAND:'현재 Tesla 전송 경로에서 GPS 목적지 명령을 지원하지 않습니다.',
+ COMMAND_PROTOCOL_REQUIRED:'이 차량의 GPS 명령에는 Tesla 차량 명령 프로토콜과 가상 키가 필요합니다.',
+ INVALID_DESTINATION:'검증된 목적지 좌표를 확인할 수 없습니다.',
  MULTI_STOP_FEATURE_DISABLED:'전체 코스 점검 기능이 꺼져 있어요. 단일 목적지 전송을 선택할 수 있어요.',
  MULTI_STOP_SEND_DISABLED:'전체 코스의 실제 차량 전송은 비활성화돼 있어요.',
  COMMAND_SCHEMA_UNCONFIRMED:'전체 코스의 명령 규격과 지원 조건을 아직 확인 중이에요.',
@@ -870,11 +880,15 @@ const navigationErrors={
 function renderTeslaCommand(output,result){
  if(result.mode==='MULTI_STOP'){navigationPlan=result;output.innerHTML=multiResultMarkup(result);return;}
  navigationPlan=result;
- const accepted=result.status==='API_ACCEPTED';
- const message=accepted?'Tesla API가 요청을 접수했습니다.':navigationErrors[result.error]||'Tesla API 요청이 실패했습니다.';
- const verification=result.vehicleStatus==='VEHICLE_CONFIRMED'?'사용자가 차량 화면에서 목적지 일치를 확인했습니다.':'차량 내비 반영 미확인';
- output.innerHTML=`<p>${safeText(result.destination)} · ${message} ${verification}</p>${result.requiresVehicleCheck?
-  '<button class="button-secondary" data-tesla-confirm="true">차량 화면에서 목적지 확인함</button> <button class="button-secondary" data-tesla-confirm="false">일치하지 않음</button>':''}`;
+ const messages={NOT_SENT:'명령 미전송',SENDING:'명령 전송 중',API_ACCEPTED:'Tesla API가 GPS 명령을 수락했습니다.',API_FAILED:'Tesla 명령 전송 실패'};
+ const message=navigationErrors[result.error]||messages[result.status]||'명령 처리 결과를 확인할 수 없습니다.';
+ const verification=result.vehicleStatus==='VEHICLE_CONFIRMED'
+  ?result.confirmationSource==='VEHICLE_DATA'?'차량 데이터에서 새 활성 목적지를 확인했습니다.':'사용자가 차량 화면에서 새 경로 안내를 확인했습니다.'
+  :'실제 차량 내비게이션 설정 미확인';
+ const instructions=result.destinationAlreadyActive?'전송 전에 이미 같은 목적지가 설정되어 있었습니다.':
+  '차량 화면에 장소 정보만 표시되면 목적지를 선택하고 내비게이션 시작 버튼을 직접 누르세요. 새 경로 안내가 시작됐을 때만 확인을 선택하세요.';
+ output.innerHTML=`<p>${safeText(result.destination)} · ${message}</p><p>${verification}</p>${result.requiresVehicleCheck?
+  `<p>${instructions}</p>${result.destinationAlreadyActive?'':'<button class="button-secondary" data-tesla-confirm="true">새 경로 안내 시작을 확인함</button> '}<button class="button-secondary" data-tesla-confirm="false">새 경로 안내를 확인하지 못함</button>`:''}`;
 }
 $('#detailDialog').addEventListener('click',async e=>{
  const preview=e.target.closest('[data-tesla-preview]');
@@ -905,10 +919,11 @@ $('#detailDialog').addEventListener('click',async e=>{
    navigationOrigin=origin;
    output.innerHTML=`${verifiedRoadHtml(plan,selectedCourse)}
     <ol>${plan.stops.map(p=>`<li>${p.kind==='RETURN'?'최종 복귀':p.kind==='DESTINATION'?'최종 목적지':'경유지'} · ${safeText(p.name)}</li>`).join('')}</ol>
-    <p>이 순서로 차량 내비에서 경유지를 직접 추가하세요. 아래 기능은 선택한 한 지점으로 기존 목적지를 교체합니다.</p>
+    <p>선택한 한 지점의 GPS 좌표를 보냅니다. 기존 안내가 있다면 전송 전에 차량 화면의 활성 목적지를 확인하세요. 경유지는 차량 내비에서 직접 추가할 수 있습니다.</p>
     <label>교체할 목적지 <select id="teslaStopChoice">${plan.stops.map(p=>`<option value="${p.order}">${p.order}. ${safeText(p.name)}</option>`).join('')}</select></label>
+    <p>명령 미전송</p>
     <label><input type="checkbox" id="teslaReplaceDestination"> 정차 중이며 기존 목적지 교체를 확인했습니다.</label>
-    <button class="button-primary" data-tesla-send disabled>선택한 지점으로 교체</button>`;
+    <button class="button-primary" data-tesla-send disabled>선택한 지점 GPS 전송</button>`;
    const consent=output.querySelector('#teslaReplaceDestination');
    consent.addEventListener('change',()=>{output.querySelector('[data-tesla-send]').disabled=!(navigationPlan?.roadVerified===true&&consent.checked)});
   }else if(send){
@@ -922,7 +937,9 @@ $('#detailDialog').addEventListener('click',async e=>{
    renderTeslaCommand(output,result);
   }
  }catch(error){
-  output.textContent=navigationErrors[error.message]||'요청을 완료하지 못했습니다. 전송을 시도했다면 차량 화면을 먼저 확인하세요.';
+  output.textContent=send&&(error instanceof TypeError||error instanceof SyntaxError||['REQUEST_FAILED','INTERNAL_ERROR','SESSION_BUSY'].includes(error.message))
+   ?navigationErrors.COMMAND_RESULT_UNKNOWN
+   :navigationErrors[error.message]||'요청을 완료하지 못했습니다. 전송을 시도했다면 차량 화면을 먼저 확인하세요.';
   if(preview&&['INVALID_TICKET','TICKET_EXPIRED'].includes(error.message)){
    const course=recommendations.find(r=>r.id===preview.dataset.teslaPreview);
    if(course)course.navigationTicket=null;

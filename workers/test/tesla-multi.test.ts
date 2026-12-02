@@ -113,7 +113,7 @@ it('blocks the first effect if persisting the attempt fails',async()=>{
 });
 it.each([['invalid_command','UNSUPPORTED_COMMAND'],['Tesla Vehicle Command Protocol required, please refer to the documentation','COMMAND_PROTOCOL_REQUIRED']] as const)('classifies a known unsupported command response without forwarding its text',async(error,code)=>{
  const a=await authenticated({},e()),l=await new Sessions(a.env).open(a.id),provider=external(()=>json({response:null,error},400));
- await expect(new TeslaClient(a.env,l).command('/api/1/vehicles/TEST-VIN/command/navigation_request',{})).rejects.toMatchObject({code});expect(provider).toHaveBeenCalledOnce();await l.save(true);
+ await expect(new TeslaClient(a.env,l).command('/api/1/vehicles/TEST-VIN/command/navigation_gps_request',{lat:37,lon:127,order:0})).rejects.toMatchObject({code});expect(provider).toHaveBeenCalledOnce();await l.save(true);
 });
 it('records partial rejection and API-only acceptance separately',async()=>{
  const accepted=()=>Promise.resolve({response:{result:true}}),rejected=()=>Promise.resolve({response:{result:false}}),next=vi.fn();
@@ -124,7 +124,7 @@ it('records partial rejection and API-only acceptance separately',async()=>{
 it.each([[400,'REQUEST_FAILED'],[401,'REAUTH_REQUIRED'],[403,'PERMISSION_DENIED'],[404,'NO_DATA'],[408,'COMMAND_RESULT_UNKNOWN'],[429,'COMMAND_RESULT_UNKNOWN'],[500,'COMMAND_RESULT_UNKNOWN'],[503,'COMMAND_RESULT_UNKNOWN']] as const)('preserves the existing command transport HTTP %s mapping',async(status,code)=>{
  const a=await authenticated({},config({...options,TESLA_COMMAND_PROXY_URL:'https://existing-proxy.test'})),l=await new Sessions(a.env).open(a.id);
  const provider=external(url=>{expect(new URL(url).origin).toBe('https://existing-proxy.test');return json({error:'SYNTHETIC TEST ONLY'},status);});
- await expect(new TeslaClient(a.env,l).command('/api/1/vehicles/TEST-VIN/command/navigation_request',{type:'share_ext_content_raw',value:{'android.intent.extra.TEXT':'public test destination'},locale:'ko-KR',timestamp_ms:'1'})).rejects.toMatchObject({code});expect(provider).toHaveBeenCalledOnce();await l.save(true);
+ await expect(new TeslaClient(a.env,l).command('/api/1/vehicles/TEST-VIN/command/navigation_gps_request',{lat:37,lon:127,order:0})).rejects.toMatchObject({code});expect(provider).toHaveBeenCalledOnce();await l.save(true);
 });
 it('maps signed public points then transmits one ordered batch through mocked Fleet REST only after consent',async()=>{
  const env=config({...options,TESLA_MULTI_STOP_MODE:'enabled',TESLA_MULTI_STOP_SEND_ENABLED:'true',GOOGLE_PLACE_MAPPING_ENABLED:'true',GOOGLE_PLACES_KEY:'mock-only'});

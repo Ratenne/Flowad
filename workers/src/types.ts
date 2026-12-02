@@ -52,6 +52,8 @@ export interface Route {
   geometryStatus: string; terrainStatus: string; warnings: string[];
 }
 export interface Stop extends Coordinate { order: number; kind: string; name: string; navigationText: string;googlePlace?:GooglePlaceReference;googlePlaceMappingIssue?:'GOOGLE_PLACE_IDENTITY_UNVERIFIED' }
+export const destinationBaselineMs=30_000;
+export interface ActiveDestinationObservation {vehicle:string;observedAt:number;destination:Coordinate}
 export interface Plan {
   mode?: 'MULTI_STOP';
   multi?: {
@@ -61,6 +63,9 @@ export interface Plan {
     totalCommands: number | null;
   };
   roadVerified?: boolean;
+  destinationBeforeSend?: 'MATCHED'|'DIFFERENT';
+  acceptedAt?: number;
+  confirmationSource?: 'VEHICLE_DATA'|'USER_REPORTED';
   id: string; vehicle: string; expires: number; stops: Stop[]; attempted: number;
   status: 'NOT_SENT' | 'SENDING' | 'API_ACCEPTED' | 'API_FAILED';
   vehicleStatus: 'VEHICLE_NOT_CONFIRMED' | 'VEHICLE_CONFIRMED'; pending: boolean; error?: string;
@@ -70,4 +75,5 @@ export interface Session {
   state?: string; requestedLocation?: boolean; requestedCommands?: boolean;
   locationGranted?: boolean; commands?: boolean; returnTo?: string;
   vehicles: Record<string, string>; selected?: string; lastVehicle?: string; plan?: Plan;
+  activeDestination?: ActiveDestinationObservation;
 }

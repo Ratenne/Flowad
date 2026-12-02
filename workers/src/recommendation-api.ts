@@ -3,7 +3,7 @@ import {z} from 'zod';
 import type {Bindings} from './types';
 import {recommendation,recommend} from './recommendations';
 import {resolve} from './tickets';
-import {previewRequest,roadVerificationRequest,selectedGeometry,verifySelected} from './selected-route';
+import {prepareSelected,previewRequest,roadVerificationRequest,selectedGeometry,verifySelected} from './selected-route';
 import {Failure,hash,nonce,now} from './utils';
 import {dynamicPolicy} from './dynamic-recommendations';
 import {navigationReadiness} from './navigation-readiness';
@@ -49,7 +49,9 @@ export function mountRecommendationApi(app:Hono<Bindings>){
   if(!parsed.success)return c.json({verificationStatus:'ROAD_ROUTE_UNAVAILABLE',roadVerified:false,error:'INVALID_REQUEST'},400);
   const at=Date.now(),started=performance.now();
   const manualRetry=!!(input&&typeof input==='object'&&'manualRetry'in input&&input.manualRetry===true);
+  const reuseRoadProof=parsed.data.ticket!==undefined&&!!(input&&typeof input==='object'&&'reuseRoadProof'in input&&input.reuseRoadProof===true);
   const report=async(status:number,error?:Failure)=>{
+   if(reuseRoadProof)return;
    const elapsedMs=Math.round(performance.now()-started);
    if(c.env.SAFE_UPSTREAM_DIAGNOSTICS==='true'){
     console.log(JSON.stringify({event:'road_verification',status,elapsedMs,manualRetry,error:error?.code,
@@ -59,9 +61,11 @@ export function mountRecommendationApi(app:Hono<Bindings>){
     await recordExperimentTraffic(c.env,at,status===200?'success':'failure');
    }
   };
-  await recordExperimentTraffic(c.env,at);
+  if(!reuseRoadProof)await recordExperimentTraffic(c.env,at);
   try{
-   const verified=await verifySelected(parsed.data,c.env);
+   const verified=reuseRoadProof&&parsed.data.ticket!==undefined
+    ?await prepareSelected({...parsed.data,ticket:parsed.data.ticket},c.env)
+    :await verifySelected(parsed.data,c.env);
    await report(200);
    return c.json(verified);
   }catch(e){

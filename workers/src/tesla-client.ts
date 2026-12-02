@@ -36,10 +36,12 @@ export class TeslaClient {
     return this.request(AUDIENCE+path,{headers:{Authorization:`Bearer ${await this.access()}`}});
   }
   async command(path: string, body: unknown) {
-    if(!path.endsWith('/command/navigation_request'))throw new Failure('UNSUPPORTED_COMMAND');
+    if(!/^\/api\/1\/vehicles\/[^/]+\/command\/navigation_gps_request$/.test(path))throw new Failure('UNSUPPORTED_COMMAND');
     const base=this.env.TESLA_COMMAND_PROXY_URL?httpsBase(this.env.TESLA_COMMAND_PROXY_URL):AUDIENCE;
     if(new URL(base).pathname!=='/')throw new Failure('NOT_CONFIGURED',503);
-    return this.request(base+path,{method:'POST',headers:{Authorization:`Bearer ${await this.access()}`,'Content-Type':'application/json'},body:JSON.stringify(body)},true);
+    const token=await this.access();
+    if(!this.lease.data.commands)throw new Failure('COMMAND_PERMISSION_REQUIRED');
+    return this.request(base+path,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify(body)},true);
   }
   multiNavigationCommands(path:string,strategy:NavigationStrategy,stops:Stop[]):ReadonlyArray<()=>Promise<unknown>>{
     // Serialization is implemented for Dry-run; live transport remains behind
@@ -60,7 +62,7 @@ export class TeslaClient {
       const r=await httpJson(url,init,10000),status=r.status,path=new URL(url).pathname;
       if(this.env.SAFE_UPSTREAM_DIAGNOSTICS==='true'){
         // Status-only audit. Never log URL (VIN), query, body, code or tokens.
-        const name=path.split('/').at(-1)??'',navigation=['navigation_request','navigation_waypoints_request','navigation_gps_request'].includes(name)?name:'navigation_command';
+        const name=path.split('/').at(-1)??'',navigation=['navigation_waypoints_request','navigation_gps_request'].includes(name)?name:'navigation_command';
         const operation=path.endsWith('/token')?'oauth_token':path==='/api/1/vehicles'?'vehicles':path.endsWith('/vehicle_data_cached')?'reading':path.endsWith('/vehicle_data')?'location':command?navigation:'vehicle_info';
         console.info(JSON.stringify({event:'tesla_upstream_http',operation,httpStatus:status}));
       }

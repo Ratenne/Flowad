@@ -182,7 +182,7 @@ tesla.post('/navigation/send',async c=>{
   if(p.roadVerified!==true)throw new Failure('ROAD_VERIFICATION_REQUIRED');
   if(!input.replaceDestination)throw new Failure(p.stops.length>1?'MULTI_STOP_UNSUPPORTED':'DESTINATION_REPLACEMENT_NOT_CONFIRMED');
   if(input.order<1||input.order>p.stops.length)throw new Failure('INVALID_DESTINATION');
-  const stop=p.stops[input.order-1],wire=gpsNavigationCommand(stop);
+  const stop=p.stops[input.order-1],wire=gpsNavigationCommand(stop, 1);
   p.attempted=input.order;p.status='SENDING';p.pending=true;p.error='COMMAND_RESULT_UNKNOWN';
   // Persist the attempt before any external effect. Crash recovery blocks resends.
   await l.save();

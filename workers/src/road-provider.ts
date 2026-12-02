@@ -47,9 +47,9 @@ export async function finishRoadRecovery(env:Env,origin:string,probeUntil:number
  if(probeUntil)await env.DB.prepare('DELETE FROM road_provider_cooldown WHERE origin=? AND probe_until=?').bind(origin,probeUntil).run();
 }
 
-export async function osrmRequest(env:Env,url:string,init:RequestInit|undefined,timeout=10000){
+export async function osrmRequest(env:Env,url:string,init:RequestInit|undefined,timeout=10000,maxBytes?:number){
  const origin=new URL(url).origin,probeUntil=await acquireRoadRecovery(env,origin,timeout);
- const response=await httpJson(url,init,timeout,{stopAtRateLimit:true});
+ const response=await httpJson(url,init,timeout,{stopAtRateLimit:true,maxBytes});
  if(response.status===429&&!response.challenged){
   await recordRoadCooldown(env,origin,response.retryAfterSeconds??30);
  }else if(probeUntil&&!response.challenged&&answeredByOsrm(response)){

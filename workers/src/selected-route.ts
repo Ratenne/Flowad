@@ -3,8 +3,9 @@ import catalog from '../../backend/src/main/resources/courses.json';
 import type {Env} from './types';
 import {Failure,hash} from './utils';
 import {resolve,resolveSelection,issue} from './tickets';
-import {verifyCourse,road,finish} from './routing';
+import {verifyCourse,road,roadSimplified,finish} from './routing';
 import {battery} from './recommendations';
+import {quota} from './repository';
 export const vehicleConditions=z.object({
  vehicleType:z.enum(['ice','ev']).default('ev'),batteryPercent:z.number().min(0).max(100).nullish(),estimatedRangeKm:z.number().positive().max(2000).nullish(),walking:z.boolean().optional(),availableMinutes:z.number().int().min(1).max(1440).optional()
 });
@@ -14,6 +15,41 @@ export const roadVerificationRequest=z.union([
  vehicleConditions.extend({ticket:z.never().optional(),selectionToken:z.string().min(1).max(65536)})
 ]);
 type RoadVerificationInput=z.infer<typeof roadVerificationRequest>;
+export const previewRequest=z.union([
+ z.strictObject({ticket:z.string().min(1).max(65536)}),
+ z.strictObject({selectionToken:z.string().min(1).max(65536)})
+]);
+type PreviewResult={version:string;geometryStatus:string;legs:Awaited<ReturnType<typeof roadSimplified>>['legs']};
+const previews=new Map<string,{until:number;data:PreviewResult}>();
+const previewPending=new Map<string,Promise<PreviewResult>>();
+export async function selectedGeometry(input:z.infer<typeof previewRequest>,env:Env){
+ const secret=env.NAVIGATION_TICKET_SECRET;
+ const saved='ticket'in input?await resolve(input.ticket,secret):await resolveSelection(input.selectionToken,secret);
+ const points=saved.route.points;
+ if(!saved.courseId.startsWith('dyn-')||!['ROAD_ROUTED','ESTIMATED_NOT_ROAD_ROUTED'].includes(saved.route.status)
+   ||points[0].type!=='ORIGIN'||!['RETURN','DESTINATION'].includes(points.at(-1)!.type)
+   ||points.some((p,i)=>p.order!==i||p.verification==='NO_CAR_ACCESS'))throw new Failure('INVALID_SELECTION');
+ if(!env.ROAD_ROUTING_URL)throw new Failure('ROAD_ROUTE_REQUIRED');
+ const key=await hash(JSON.stringify([secret,env.ROAD_ROUTING_URL,points.map(p=>[p.latitude,p.longitude])]));
+ const at=Date.now();
+ for(const [id,item] of previews)if(item.until<=at)previews.delete(id);
+ const cached=previews.get(key);
+ if(cached)return cached.data;
+ const existing=previewPending.get(key);
+ if(existing)return existing;
+ if(previewPending.size>=2)throw new Failure('ROAD_VERIFICATION_BUSY',503,3);
+ const pending=(async()=>{
+  // Only an authorized cache miss spends the separate global preview budget.
+  await quota(env,'road-preview',12);
+  const result=await roadSimplified(points,env);
+  const data={version:crypto.randomUUID(),geometryStatus:result.geometryStatus,legs:result.legs};
+  previews.set(key,{until:Date.now()+300000,data});
+  while(previews.size>8)previews.delete(previews.keys().next().value!);
+  return data;
+ })();
+ previewPending.set(key,pending);
+ try{return await pending;}finally{previewPending.delete(key);}
+}
 // Reuse fresh signed road proof for preparation, without a second OSRM request
 // or extending the proof's expiry. Old tickets retain their verification path.
 export async function prepareSelected(input:z.infer<typeof selectedRequest>,env:Env){

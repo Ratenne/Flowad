@@ -6,10 +6,26 @@ from pathlib import Path
 import copernicus_source as dem
 from poi_pipeline import fetch
 R=6378137;W=math.pi*R
+def build_overview(out):
+ """Keep every 16th measured sample, including the shared tile edges."""
+ manifest=json.loads((out/'manifest.json').read_text(encoding='utf-8'))
+ tiles={}
+ for key,info in sorted(manifest['tiles'].items()):
+  grid=json.loads((out/info['url']).read_text(encoding='utf-8'))['grid']
+  if (grid['width'],grid['height'])!=(129,129):
+   raise ValueError(f'Unexpected grid size for {key}')
+  tiles[key]=[round(grid['elevations'][y*129+x]) for y in range(0,129,16) for x in range(0,129,16)]
+ overview={'version':1,'zoom':manifest['zoom'],'generatedAt':manifest['generatedAt'],'size':9,'tiles':tiles}
+ (out/'overview.json').write_text(json.dumps(overview,separators=(',',':')),encoding='utf-8')
+
 def main():
- p=argparse.ArgumentParser();p.add_argument('--db',default='data/generated/pois.sqlite');p.add_argument('--cache',default='data/raw/dem');p.add_argument('--output',default='dist/terrain/tiles');p.add_argument('--zoom',type=int,default=10);a=p.parse_args()
+ p=argparse.ArgumentParser();p.add_argument('--db',default='data/generated/pois.sqlite');p.add_argument('--cache',default='data/raw/dem');p.add_argument('--output',default='dist/terrain/tiles');p.add_argument('--zoom',type=int,default=10);p.add_argument('--overview-only',action='store_true');a=p.parse_args()
+ out=Path(a.output)
+ if a.overview_only:
+  build_overview(out)
+  return
  dem.CACHE=Path(a.cache);dem.CACHE.mkdir(parents=True,exist_ok=True)
- out=Path(a.output);out.mkdir(parents=True,exist_ok=True);n=2**a.zoom;keys=set()
+ out.mkdir(parents=True,exist_ok=True);n=2**a.zoom;keys=set()
  db=sqlite3.connect(a.db)
  for lat,lon in db.execute('SELECT p.latitude,p.longitude FROM pois p JOIN poi_provider_state s ON s.active_dataset=p.dataset_id'):
   mx=R*math.radians(lon);my=R*math.asinh(math.tan(math.radians(lat)));x=int((mx+W)/(2*W)*n);y=int((W-my)/(2*W)*n)
@@ -38,5 +54,6 @@ def main():
   result['status']='PARTIAL' if result['missing'] else 'COMPLETE'
   (out/'manifest.json').write_text(json.dumps(result,separators=(',',':')),encoding='utf-8')
   if (index+1)%20==0:print(json.dumps({'processed':index+1,'total':len(keys),'available':len(result['tiles']),'missing':len(result['missing'])}),flush=True)
+ build_overview(out)
  print(json.dumps({'available':len(result['tiles']),'missing':len(result['missing']),'total':len(keys)}))
 if __name__=='__main__':main()

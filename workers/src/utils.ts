@@ -66,7 +66,7 @@ export function httpsBase(raw: string): string {
 // Timeout covers reading and parsing, not only response headers. Never retry commands or refresh tokens.
 type UpstreamDiagnostics = {viaRender:boolean;renderRouting?:string;renderRequestId?:string;rayId?:string;cacheStatus?:string};
 type UpstreamResponse = {status:number;data:unknown;retryAfterSeconds?:number;challenged?:boolean;diagnostics?:UpstreamDiagnostics};
-export async function httpJson(url: string, init: RequestInit = {}, timeout = 10000, {stopAtRateLimit=false,captureDiagnostics=false}={}): Promise<UpstreamResponse> {
+export async function httpJson(url: string, init: RequestInit = {}, timeout = 10000, {stopAtRateLimit=false,captureDiagnostics=false,maxBytes=4_000_000}={}): Promise<UpstreamResponse> {
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeout);
   try {
     const response = await fetch(url, { ...init, signal: init.signal?AbortSignal.any([controller.signal,init.signal]):controller.signal, redirect: 'manual' });
@@ -94,9 +94,12 @@ export async function httpJson(url: string, init: RequestInit = {}, timeout = 10
       await response.body?.cancel().catch(()=>undefined);
       return result;
     }
-    if (Number(response.headers.get('content-length')) > 4_000_000) throw new Failure('RESPONSE_TOO_LARGE');
+    if (Number(response.headers.get('content-length')) > maxBytes) {
+      await response.body?.cancel().catch(()=>undefined);
+      throw new Failure('RESPONSE_TOO_LARGE');
+    }
     const reader = response.body?.getReader(); let size = 0; const chunks: Uint8Array[] = [];
-    if (reader) for (;;) { const { done, value } = await reader.read(); if (done) break; size += value.length; if (size > 4_000_000) { await reader.cancel(); throw new Failure('RESPONSE_TOO_LARGE'); } chunks.push(value); }
+    if (reader) for (;;) { const { done, value } = await reader.read(); if (done) break; size += value.length; if (size > maxBytes) { await reader.cancel(); throw new Failure('RESPONSE_TOO_LARGE'); } chunks.push(value); }
     // OSRM summary responses normally fit in one chunk. Avoid copying them.
     let raw:Uint8Array;
     if(chunks.length===1)raw=chunks[0];

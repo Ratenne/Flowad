@@ -20,14 +20,15 @@ export async function road(points: Point[], env: Env, includeGeometry=env.FREE_P
   const response=await requestRoad(points,env,includeGeometry,coords,signal);
   const routed=roadResponse(points,response,includeGeometry);providerReady(env.ROAD_ROUTING_URL);return routed;
 }
-async function requestRoad(points:Point[],env:Env,includeGeometry:boolean,coords=points.map(p=>`${p.longitude},${p.latitude}`).join(';'),signal?:AbortSignal){
+async function requestRoad(points:Point[],env:Env,includeGeometry:boolean,coords=points.map(p=>`${p.longitude},${p.latitude}`).join(';'),signal?:AbortSignal,{overview='false',timeout=25000,maxBytes}:{overview?:string;timeout?:number;maxBytes?:number}={}){
   if(!env.ROAD_ROUTING_URL)throw new Failure('ROAD_ROUTE_REQUIRED');
   let response;
   const started=performance.now();
-  try {const u=new URL(env.ROAD_ROUTING_URL),base=u.protocol==='http:'&&['localhost','127.0.0.1'].includes(u.hostname)?u.origin:httpsBase(env.ROAD_ROUTING_URL); response = await osrmRequest(env,`${base}/route/v1/driving/${coords}?steps=${includeGeometry}&geometries=geojson&overview=false&generate_hints=false&radiuses=${points.map(()=>100).join(';')}`,{signal},25000); }
+  try {const u=new URL(env.ROAD_ROUTING_URL),base=u.protocol==='http:'&&['localhost','127.0.0.1'].includes(u.hostname)?u.origin:httpsBase(env.ROAD_ROUTING_URL); response = await osrmRequest(env,`${base}/route/v1/driving/${coords}?steps=${includeGeometry}&geometries=geojson&overview=${overview}&generate_hints=false&radiuses=${points.map(()=>100).join(';')}`,{signal},timeout,maxBytes); }
   catch(e) {
     if(e instanceof Failure&&['ROAD_PROVIDER_RATE_LIMIT','ROAD_VERIFICATION_BUSY'].includes(e.code))throw e;
-    const timeout=e instanceof Failure&&e.code==='UPSTREAM_TIMEOUT';
+    if(e instanceof Failure&&e.code==='RESPONSE_TOO_LARGE')throw new Failure('INCOMPLETE_ROUTE',503);
+    const timeout=e instanceof Failure&&e.code==='UPSTREAM_TIMEOUT'||signal?.reason?.name==='TimeoutError';
     console.warn(JSON.stringify({event:'osrm_route_failure',reason:timeout?'timeout':'connection_failure',elapsedMs:Math.round(performance.now()-started),coordinateCount:points.length}));
     throw new Failure(timeout?'ROAD_PROVIDER_TIMEOUT':'PROVIDER_UNAVAILABLE',503,20);
   }
@@ -98,28 +99,59 @@ export async function verifyCourse(id:string,lat:number,lng:number,returnLat:num
 export function finish(points: Point[], result: Awaited<ReturnType<typeof road>>, stopSeconds: number, terrainStatus: string, warnings: string[]): Route {
   const drivingSeconds=result.legs.reduce((s,l)=>s+l.durationSeconds,0);
   if(drivingSeconds+stopSeconds>2147483647)throw new Failure('INVALID_PROVIDER_RESPONSE');
-  if(result.geometryStatus==='NOT_REQUESTED_FREE_PLAN')warnings.push('무료 운영 모드에서는 전체 왕복 도로선을 요청하지 않습니다. 거리·시간은 실제 도로 제공자 응답입니다.');
+  if(result.geometryStatus==='NOT_REQUESTED_FREE_PLAN')warnings.push('거리·시간은 실제 도로 제공자 응답이며 지도 미리보기용 도로선은 별도로 불러옵니다.');
   return {...result,points,distanceKm:round(result.legs.reduce((s,l)=>s+l.distanceKm,0),1),drivingSeconds,stopSeconds,totalSeconds:drivingSeconds+stopSeconds,terrainStatus,warnings,generatedAt:new Date().toISOString()};
 }
-// Dynamic recommendations use a provider-simplified overview to bound edge CPU,
-// while preserving all leg durations, distances and via-point order checks.
+const maxPreviewCoordinates=12000;
+const sameCoordinate=(a:[number,number],b:[number,number])=>a[0]===b[0]&&a[1]===b[1];
+function snappedWaypoints(data:Record<string,unknown>){
+ return (data.waypoints as unknown[]).map(value=>xy(object(value).location));
+}
+// OSRM simplifies each leg independently and preserves its snapped endpoints.
+// If the earliest and latest ordered matches differ, the overview cannot
+// identify the actual boundary. Use OSRM's explicit leg steps in that case.
+function overviewBoundaries(line:[number,number][],snaps:[number,number][]){
+ const end=line.length-1,last=snaps.length-1;
+ if(!sameCoordinate(line[0],snaps[0])||!sameCoordinate(line[end],snaps[last]))return null;
+ const indices=[0];
+ for(let i=1,at=1;i<last;i++,at++){
+  while(at<end&&!sameCoordinate(line[at],snaps[i]))at++;
+  if(at===end)return null;
+  indices.push(at);
+ }
+ for(let i=last-1,at=end-1;i>0;i--,at--){
+  while(at>indices[i]&&!sameCoordinate(line[at],snaps[i]))at--;
+  if(at!==indices[i])return null;
+ }
+ return [...indices,end];
+}
 export async function roadSimplified(points:Point[],env:Env,signal?:AbortSignal):Promise<Awaited<ReturnType<typeof road>>>{
- if(!env.ROAD_ROUTING_URL)throw new Failure('ROAD_ROUTE_REQUIRED');
- const u=new URL(env.ROAD_ROUTING_URL),base=u.protocol==='http:'&&['localhost','127.0.0.1'].includes(u.hostname)?u.origin:httpsBase(env.ROAD_ROUTING_URL);
- const coords=points.map(p=>p.longitude+','+p.latitude).join(';');
-  const response=await osrmRequest(env,`${base}/route/v1/driving/${coords}?steps=false&geometries=geojson&overview=simplified&generate_hints=false&radiuses=${points.map(()=>100).join(';')}`,{signal},8000);
+ const deadline=signal?AbortSignal.any([signal,AbortSignal.timeout(8000)]):AbortSignal.timeout(8000);
+ const previewLimits={timeout:8000,maxBytes:1_000_000};
+ const response=await requestRoad(points,env,false,undefined,deadline,{...previewLimits,overview:'simplified'});
  const summary=roadResponse(points,response,false);
  const root=object(response.data),raw=object((root.routes as unknown[])[0]);
- if(!raw.geometry)return roadResponse(points,response,true);
- const geometry=object(raw.geometry);if(geometry.type!=='LineString'||!Array.isArray(geometry.coordinates)||geometry.coordinates.length<2||geometry.coordinates.length>12000)throw new Failure('INCOMPLETE_ROUTE');
- const line=geometry.coordinates.map(v=>{const [longitude,latitude]=xy(v);return {latitude,longitude};});
- let from=0;
- const legs=summary.legs.map((leg,i)=>{
-  let to=line.length-1;
-  if(i<summary.legs.length-1){let best=Infinity;for(let at=from+1;at<line.length-1;at++){const d=distance(points[i+1].latitude,points[i+1].longitude,line[at].latitude,line[at].longitude);if(d<best){best=d;to=at;}}if(best>.15)throw new Failure('INCOMPLETE_ROUTE');}
-  if(to<=from||distance(line[from].latitude,line[from].longitude,points[i].latitude,points[i].longitude)>.15||distance(line[to].latitude,line[to].longitude,points[i+1].latitude,points[i+1].longitude)>.15)throw new Failure('INCOMPLETE_ROUTE');
-  const result={...leg,geometry:line.slice(from,to+1)};from=to;return result;
+ const geometry=object(raw.geometry);
+ if(geometry.type!=='LineString'||!Array.isArray(geometry.coordinates)||geometry.coordinates.length<2||geometry.coordinates.length+summary.legs.length-1>maxPreviewCoordinates)throw new Failure('INCOMPLETE_ROUTE');
+ const line=geometry.coordinates.map(xy),indices=overviewBoundaries(line,snappedWaypoints(root));
+ const collapsedLeg=indices?.slice(1).some((to,i)=>{
+  const from=indices[i],start=line[from];
+  return sameCoordinate(start,line[to])&&line.slice(from+1,to).every(p=>sameCoordinate(start,p));
  });
+ if(!indices||collapsedLeg){
+  if(deadline.aborted)throw new Failure('ROAD_PROVIDER_TIMEOUT',503,20);
+  const detailed=await requestRoad(points,env,true,undefined,deadline,previewLimits);
+  const result=roadResponse(points,detailed,true),snaps=snappedWaypoints(object(detailed.data));
+  let count=0;
+  for(const [i,leg] of result.legs.entries()){
+   const vertices=leg.geometry!,first=vertices[0],last=vertices.at(-1)!;
+   count+=vertices.length;
+   if(count>maxPreviewCoordinates||!sameCoordinate([first.longitude,first.latitude],snaps[i])||!sameCoordinate([last.longitude,last.latitude],snaps[i+1]))throw new Failure('INCOMPLETE_ROUTE');
+   if(!vertices.some(p=>p.longitude!==first.longitude||p.latitude!==first.latitude))throw new Failure('INCOMPLETE_ROUTE');
+  }
+  return result;
+ }
+ const legs=summary.legs.map((leg,i)=>({...leg,geometry:line.slice(indices[i],indices[i+1]+1).map(([longitude,latitude])=>({latitude,longitude}))}));
  return {...summary,legs,geometryStatus:'PROVIDER_SIMPLIFIED'};
 }
 export async function destination(name: string, lat: number, lng: number, originLat: number, originLng: number, env: Env) {

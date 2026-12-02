@@ -27,6 +27,7 @@ public class Application implements WebMvcConfigurer {
         validate(dynamicMapper.treeToValue(req,Request.class)); return dynamic.post("/api/recommendations",req);
     }
     @PostMapping("/api/navigation/verify") public ResponseEntity<?> verifyDynamic(@RequestBody JsonNode req) { return dynamic.post("/api/navigation/verify",req); }
+    @PostMapping("/api/navigation/geometry") public ResponseEntity<?> previewGeometry(@RequestBody JsonNode req) { return dynamic.post("/api/navigation/geometry",req); }
     static String batteryStatus(Request r,int km){if(!"ev".equals(r.vehicleType))return "NOT_APPLICABLE"; if(r.batteryPercent==null||r.estimatedRangeKm==null)return "INSUFFICIENT_INPUT"; return r.batteryPercent-km*1.2/r.estimatedRangeKm*100<15?"CHARGING_MAY_BE_NEEDED":"ESTIMATED_SUFFICIENT";}
     static double distance(double a,double b,double c,double d){double rad=Math.PI/180, y=(c-a)*rad,x=(d-b)*rad,v=Math.pow(Math.sin(y/2),2)+Math.cos(a*rad)*Math.cos(c*rad)*Math.pow(Math.sin(x/2),2);return 12742*Math.atan2(Math.sqrt(v),Math.sqrt(Math.max(0,1-v)));}
     static void validateWeather(Weather w){if(w==null)return; if(w.condition==null||!Set.of("sunny","cloudy","rainy").contains(w.condition)||w.temperatureC==null||!Double.isFinite(w.temperatureC)||w.windMps==null||!Double.isFinite(w.windMps)||w.windMps<0||w.source==null||w.source.isBlank()||w.source.length()>100) throw new IllegalArgumentException(); if(w.observedAt!=null) try{Instant.parse(w.observedAt);}catch(Exception e){throw new IllegalArgumentException();}}

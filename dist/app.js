@@ -6,7 +6,7 @@ import {weatherAt,departureTimestamp} from './engine.js';
 import {requestWeather,weatherFailureMessage} from './weather-client.js';
 import {createNaverMapView} from './naver-map.js';
 import {hasFreshRoadProof,requestRoadVerification,roadRetryMessage,roadVerificationCredential} from './navigation-readiness.js';
-import {previewMarkup,actualRoadPoints} from './course-preview.js';
+import {previewMarkup,actualRoadLegs,terrainKey} from './course-preview.js';
 import {connectionSection,integrations} from './ux-presentation.js';
 import {multiEntryMarkup,multiPreviewMarkup,multiResultMarkup} from './tesla-multi.js';
 import {courseFromApi,bookmarkTemplate,restoreBookmarks,bookmarkCourse,arrivalTimes,applyVerifiedRoute} from './dynamic-courses.js';
@@ -17,6 +17,7 @@ const icon=(name,cls='')=>`<svg class="${cls}" aria-hidden="true"><use href="#i-
 let bookmarkState;try{bookmarkState=restoreBookmarks(localStorage);}catch{bookmarkState={templates:new Map(),legacyCount:0};}const bookmarks=bookmarkState.templates;let saved=new Set(bookmarks.keys());
 const state={mood:'all',vehicle:'ice',weather:'sunny',temp:22,wind:2,tab:'all',selected:null,location:null,weatherSource:'demo',forecasts:[],locating:false,drivingPreview:false,settingsTab:'trip'};
 const terrainModels=new Map();const compareIds=new Set();
+let geometryRequest=null,sketchKey=null;
 const locationService=createLocationService({
  geolocation:navigator.geolocation, secure:window.isSecureContext
 });
@@ -29,6 +30,7 @@ let teslaLocationAbort=null;
 let addressAbort=null;
 function invalidateLocationWork(){
  locationRevision++;
+ cancelPreviewGeometry();
  state.pendingBrowserFix=null;
  $('#useApproximateLocation').hidden=true;
  locationService.cancel();
@@ -115,7 +117,46 @@ $('#resultsSubtitle').innerHTML=state.tab==='saved'?'저장한 명소를 현재 
 syncFooter();paintLocationEnvironment();syncSelection(false);if(state.compareMode)renderComparison();
 }
 function syncFooter(){const mode={now:'지금 출발',morning:'아침 출발',afternoon:'오후 출발',sunset:'노을 무렵 출발'}[$('#departure').value];$('#tripContextLabel').textContent=mode+' · '+($('#tripMode').value==='oneway'?'편도':'왕복')+' '+(+$('#duration').value===480?'하루':(+$('#duration').value/60)+'시간');$('#vehicleLabel').textContent=state.vehicle==='ev'?'전기차 · 배터리 '+$('#battery').value+'%':'일반 차량';$('#mainActionText').textContent=state.locating?'위치 확인 중…':state.location?'주변 코스 다시 찾기':'내 위치에서 코스 찾기';$$('[data-duration]').forEach(b=>{const on=b.dataset.duration===$('#duration').value;b.classList.toggle('selected',on);b.setAttribute('aria-pressed',on)});$('#iceNote').hidden=state.vehicle==='ev';syncSteppers()}
-function syncSelection(updateScene=true){const r=activeCourse(),valid=canPreview();$('#selectedDetail').hidden=!valid;$('#heroLocate').hidden=valid;$$('[data-preview]').forEach(b=>{const on=b.dataset.preview===state.selected;b.setAttribute('aria-pressed',on);b.closest('.route-card').classList.toggle('active',on)});if(r?.savedTemplate){sceneAPI?.clear?.();$('#sceneCaption').textContent=r.name;$('#sceneSubcaption').textContent='출발 위치를 선택하고 저장한 명소 조합을 다시 계산하세요.';$('#terrainScale').hidden=true;return;}if(!r||!valid)return;$('#selectedDetail').setAttribute('aria-label',r.name+' 자세히 보기');$('#sceneCaption').textContent=r.name;showTerrainSummary(r.id);refreshCoursePreview(r);const w=weatherFor(r);setWeatherIcon(w.weather);$('#sceneTemp').textContent=w.temp+'°';$('#sceneWeatherText').textContent=(w.time?'도착 무렵 '+weatherName(w.weather):'예시 · '+weatherName(w.weather))+' · '+w.wind+'m/s';if(updateScene&&sceneAPI){sceneAPI.setRoute(r);sceneAPI.weather(w)}$('#driveArea').textContent=r.area;$('#driveName').textContent=r.name;$('#driveTime').textContent=timeText(courseMinutes(r));$('#driveKm').textContent=r.km+'km';$('#driveStop').textContent=r.route?.points?.find(p=>['SCENIC_WAYPOINT','DESTINATION'].includes(p.type))?.name||'경유지';}
+function syncSelection(updateScene=true){
+ const r=activeCourse(),valid=canPreview();
+ $('#selectedDetail').hidden=!valid;
+ $('#heroLocate').hidden=valid;
+ $$('[data-preview]').forEach(button=>{
+  const selected=button.dataset.preview===state.selected;
+  button.setAttribute('aria-pressed',selected);
+  button.closest('.route-card').classList.toggle('active',selected);
+ });
+ if(!r||!valid){
+  cancelPreviewGeometry();
+  sceneAPI?.clear();
+  $('#courseFallback').hidden=true;
+  $('#tourBtn').disabled=true;
+  for(const id of ['tourProgress','geometryRetry','terrainRetry','terrainScale','previewMode'])$('#'+id).hidden=true;
+  if(r?.savedTemplate){
+   $('#sceneCaption').textContent=r.name;
+   $('#sceneSubcaption').textContent='출발 위치를 선택하고 저장한 명소 조합을 다시 계산하세요.';
+  }
+  return;
+ }
+ $('#selectedDetail').setAttribute('aria-label',r.name+' 자세히 보기');
+ $('#sceneCaption').textContent=r.name;
+ refreshCoursePreview(r);
+ showTerrainSummary(r.id);
+ const w=weatherFor(r);
+ setWeatherIcon(w.weather);
+ $('#sceneTemp').textContent=w.temp+'°';
+ $('#sceneWeatherText').textContent=(w.time?'도착 무렵 '+weatherName(w.weather):'예시 · '+weatherName(w.weather))+' · '+w.wind+'m/s';
+ if(updateScene){
+  sceneAPI?.setRoute(r);
+  sceneAPI?.weather(w);
+  loadPreviewGeometry(r);
+ }
+ $('#driveArea').textContent=r.area;
+ $('#driveName').textContent=r.name;
+ $('#driveTime').textContent=timeText(courseMinutes(r));
+ $('#driveKm').textContent=r.km+'km';
+ $('#driveStop').textContent=r.route?.points?.find(p=>['SCENIC_WAYPOINT','DESTINATION'].includes(p.type))?.name||'경유지';
+}
 function selectRoute(id){const selected=effectiveRoutes().find(r=>r.id===id);if(!selected)return;if(selected.savedTemplate){if(!state.location){toast('먼저 출발 위치를 선택해 주세요.');return;}state.savedPoiIds=selected.waypoints.map(p=>p.id).filter(Boolean);updateResults();return;}state.selected=id;syncSelection();syncFooter()}
 async function updateResults(){
  if(state.locating)return;
@@ -194,7 +235,7 @@ function showSettings(page='trip'){setSettingsTab(page);openDialog($('#settingsD
 function setSettingsTab(page){state.settingsTab=page;$$('[data-setting-tab]').forEach(b=>{const on=b.dataset.settingTab===page;b.classList.toggle('selected',on);b.setAttribute('aria-selected',on);b.tabIndex=on?0:-1});['trip','vehicle','weather'].forEach(key=>$('#settings'+key[0].toUpperCase()+key.slice(1)).hidden=page!==key);$('.settings-content').scrollTop=0}
 function syncSteppers(){$$('[data-step]').forEach(b=>{const [id,amount]=b.dataset.step.split(':'),input=$('#'+id);const v=+input.value;b.disabled=+amount<0?v<=+input.min:v>=+input.max})}
 function renderDetail(id){const r=recommendations.find(x=>x.id===id)||effectiveRoutes().find(x=>x.id===id);if(!r)return;detailId=id;const min=courseMinutes(r),ep=evPlan(r);const departure=departureTimestamp($('#departure').value),arrivals=arrivalTimes(r,departure);const stops=r.spots.map((s,i)=>{const time=Number.isFinite(arrivals[i])?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(arrivals[i])):'재계산 후 안내';const kind=r.route?.points[i]?.type,label=({ORIGIN:'출발',RETURN:'복귀',DESTINATION:'최종 목적지'})[kind]||'경유 '+i;return `<li><small>${time} · ${label}</small><b>${safeText(s[0])}</b><p>${safeText(s[1])}</p></li>`}).join('');
-$('#detailContent').innerHTML=`<header class="detail-top"><div><p class="overline">${safeText(r.area)} · COURSE DETAIL</p><h2>${safeText(r.name)}</h2><p>${r.tags.join(' · ')}</p></div><button class="dialog-close" data-close-detail aria-label="코스 상세 닫기">${icon('close')}</button></header><div class="detail-scroll"><div><div class="detail-metrics"><div><span>코스 예상</span><strong>${timeText(min)}</strong></div><div><span>도로 거리</span><strong>약 ${r.km}km · ${r.route?.status==='ROAD_ROUTED'?'도로 경로':'추정'}</strong></div></div><h3 class="detail-section-title">이 길을 고른 이유</h3><ul class="detail-reasons">${(r.apiReasons||reasons(r)).slice(0,4).map(t=>`<li>${safeText(t)}</li>`).join('')}</ul>${state.vehicle==='ev'?`<div class="ev-box"><strong>${icon('bolt')}${evText(ep)}</strong>${ep.source} · 배터리 ${ep.battery}% · 예상 잔여 ${Number.isFinite(ep.remaining)?Math.round(ep.remaining):'미제공'}km · 예비 ${$('#reserve').value}%<br>충전소 정보는 별도 확인이 필요합니다. 실제 호환성·운영 상태와 충전 시간은 미확인입니다.<br><button class="button-secondary" data-mock-chargers="${r.id}">모의 충전소 확인</button><p id="mockChargingResult"></p></div>`:''}</div><div><h3 class="detail-section-title" style="margin-top:0">이렇게 다녀와요</h3><ol class="timeline">${stops}</ol><p class="detail-notice">${r.route?.status==='ROAD_ROUTED'?'실제 도로 연결을 확인했어요. 현재 통행·주차와 소요 시간은 달라질 수 있어요.':'거리·시간은 추정이에요. 선택한 코스의 도로 확인이 필요해요.'}<br>${r.route?.status==='ROAD_ROUTED'?'전체 경로는 도로 제공자의 거리와 예상 시간입니다. 차량 통행 가능 여부와 도착 시간은 바뀔 수 있습니다.':'실제 도로 연결은 아직 확인 전입니다.'} 3D는 주요 경유지 주변의 지형입니다. 전체 경유지 보기에서 방문 순서를 확인하세요.</p></div>${connectionSection(r,state.integration,!!window.FlowadNative?.postMessage,state.teslaConnected)}</div><footer class="detail-footer"><button class="detail-save ${saved.has(id)?'saved':''}" data-save="${id}" aria-pressed="${saved.has(id)}">${icon('bookmark')}${saved.has(id)?'저장됨':'저장하기'}</button><button class="button-secondary" data-drive-detail="${id}">주행 화면 미리보기${icon('arrow')}</button></footer>`;
+$('#detailContent').innerHTML=`<header class="detail-top"><div><p class="overline">${safeText(r.area)} · COURSE DETAIL</p><h2>${safeText(r.name)}</h2><p>${r.tags.join(' · ')}</p></div><button class="dialog-close" data-close-detail aria-label="코스 상세 닫기">${icon('close')}</button></header><div class="detail-scroll"><div><div class="detail-metrics"><div><span>코스 예상</span><strong>${timeText(min)}</strong></div><div><span>도로 거리</span><strong>약 ${r.km}km · ${r.route?.status==='ROAD_ROUTED'?'도로 경로':'추정'}</strong></div></div><h3 class="detail-section-title">이 길을 고른 이유</h3><ul class="detail-reasons">${(r.apiReasons||reasons(r)).slice(0,4).map(t=>`<li>${safeText(t)}</li>`).join('')}</ul>${state.vehicle==='ev'?`<div class="ev-box"><strong>${icon('bolt')}${evText(ep)}</strong>${ep.source} · 배터리 ${ep.battery}% · 예상 잔여 ${Number.isFinite(ep.remaining)?Math.round(ep.remaining):'미제공'}km · 예비 ${$('#reserve').value}%<br>충전소 정보는 별도 확인이 필요합니다. 실제 호환성·운영 상태와 충전 시간은 미확인입니다.<br><button class="button-secondary" data-mock-chargers="${r.id}">모의 충전소 확인</button><p id="mockChargingResult"></p></div>`:''}</div><div><h3 class="detail-section-title" style="margin-top:0">이렇게 다녀와요</h3><ol class="timeline">${stops}</ol><p class="detail-notice">${r.route?.status==='ROAD_ROUTED'?'실제 도로 연결을 확인했어요. 현재 통행·주차와 소요 시간은 달라질 수 있어요.':'거리·시간은 추정이에요. 선택한 코스의 도로 확인이 필요해요.'}<br>${r.route?.status==='ROAD_ROUTED'?'전체 경로는 도로 제공자의 거리와 예상 시간입니다. 차량 통행 가능 여부와 도착 시간은 바뀔 수 있습니다.':'실제 도로 연결은 아직 확인 전입니다.'} 미리보기에서 전체 코스와 방문 순서를 확인할 수 있어요.</p></div>${connectionSection(r,state.integration,!!window.FlowadNative?.postMessage,state.teslaConnected)}</div><footer class="detail-footer"><button class="detail-save ${saved.has(id)?'saved':''}" data-save="${id}" aria-pressed="${saved.has(id)}">${icon('bookmark')}${saved.has(id)?'저장됨':'저장하기'}</button><button class="button-secondary" data-drive-detail="${id}">주행 화면 미리보기${icon('arrow')}</button></footer>`;
  if(state.integration==='tesla'&&state.teslaConnected&&state.teslaMultiEnabled)$('#detailContent [data-tesla-preview]')?.insertAdjacentHTML('beforebegin',multiEntryMarkup(id,true));
 }
 function showDetail(id){selectRoute(id);renderDetail(id);openDialog($('#detailDialog'))}
@@ -223,44 +264,97 @@ $('#tourBtn').addEventListener('click',()=>{if(sceneAPI)sceneAPI.toggleTour();el
 const tick=()=>{$('#clockTime').textContent=new Intl.DateTimeFormat('ko-KR',{hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date())};tick();setInterval(tick,15000);
 }
 initCarControls();initLocationControls();paintWeather();updateResults();
-// Terrain assets are loaded independently of the recommendation UI.
+// A selected preview uses the signed recommendation but carries no vehicle proof.
+function cancelPreviewGeometry(){
+ if(!geometryRequest)return;
+ const {course,controller,timer}=geometryRequest;
+ geometryRequest=null;
+ course.previewGeometryStatus=null;
+ clearTimeout(timer);controller.abort();
+}
+function loadPreviewGeometry(course){
+ if(geometryRequest?.course!==course)cancelPreviewGeometry();
+ const credential=roadVerificationCredential(course);
+ if(course.previewGeometryStatus||!credential||!course.id.startsWith('dyn-')||state.location?.kind==='demo'||!state.location||actualRoadLegs(course).length)return;
+ const controller=new AbortController();
+ const request={course,controller,timer:setTimeout(async()=>{
+  const timeout=setTimeout(()=>controller.abort(),10000);
+  try{
+   const response=await fetch('./api/navigation/geometry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(credential),cache:'no-store',signal:controller.signal});
+   if(!response.ok)throw Error('GEOMETRY_UNAVAILABLE');
+   const previewGeometry=await response.json();
+   if(typeof previewGeometry.version!=='string'||!actualRoadLegs({...course,previewGeometry}).length)throw Error('GEOMETRY_UNAVAILABLE');
+   if(geometryRequest!==request||activeCourse()!==course)return;
+   course.previewGeometry=previewGeometry;course.previewGeometryStatus='READY';
+   sceneAPI?.setRoute(course);
+  }catch{
+   if(geometryRequest!==request||activeCourse()!==course)return;
+   course.previewGeometryStatus='UNAVAILABLE';
+  }finally{
+   clearTimeout(timeout);
+   if(geometryRequest===request){
+    geometryRequest=null;
+    if(activeCourse()===course){refreshCoursePreview(course);showTerrainSummary(course.id);}
+   }
+  }
+ },250)};
+ geometryRequest=request;
+ course.previewGeometryStatus='LOADING';
+ showTerrainSummary(course.id);
+}
+function readyTerrain(course){
+ const model=terrainModels.get(course.id);
+ return model?.requestStamp===terrainKey(course)&&!model.previewUnavailable?model:null;
+}
 function refreshCoursePreview(r){
- $('#courseFallback').innerHTML=previewMarkup(r);
- const model=terrainModels.get(r.id),ready=model&&model.requestStamp===r.route?.generatedAt&&model.data.elevationStatus!=='UNAVAILABLE'&&model.previewRenderer==='webgl'&&!model.previewUnavailable,flat=state.force2D||!ready;
+ const key=terrainKey(r);
+ if(sketchKey!==key){$('#courseFallback').innerHTML=previewMarkup(r);sketchKey=key;}
+ const ready=readyTerrain(r),flat=state.force2D||!ready;
  $('#previewMode').hidden=!ready;
- $('#courseFallback').hidden=!flat;$('#terrainCanvas').style.visibility=flat?'hidden':'visible';$('#sceneLocations').style.visibility=flat?'hidden':'visible';
- $('#previewMode').textContent=state.force2D&&ready?'3D 지형 보기':'전체 경유지 보기';
+ $('#courseFallback').hidden=!flat;
+ $('#terrainCanvas').style.visibility=flat?'hidden':'visible';
+ $('#sceneLocations').style.visibility=flat?'hidden':'visible';
+ $('#previewMode').textContent=state.force2D?'3D 지형 보기':'2D 지도 보기';
+ $('#tourBtn').disabled=Boolean(flat);
+ $('#tourProgress').hidden=Boolean(flat);
+ sceneAPI?.setEnabled(!state.force2D);
 }
 function showTerrainSummary(id){
- const model=terrainModels.get(id),real=model&&model.data.elevationStatus!=='UNAVAILABLE'&&model.previewRenderer==='webgl'&&!model.previewUnavailable&&!state.force2D;
- $('#terrainScale').hidden=!real;if(real)$('#terrainScale').textContent=`해발 ${Math.round(model.min)}–${Math.round(model.max)}m · 높이 2배 · 원본 90m급`;
- $('#sceneSubcaption').textContent=state.force2D?'전체 경유지와 방문 순서':real?(model.data.elevationStatus==='PARTIAL'?'일부 고도 자료가 없어 빈 영역으로 표시해요.':model.data.previewKind==='POI_AREA'?(model.data.coverage?.representative?'대표 경유지 방문 순서 미리보기 · 실제 주행 경로 아님':'차량 표시는 경유지 방문 순서예요 · 실제 주행 경로 아님'):'실제 지형과 제공된 도로선 · 표시 구간을 확인해 주세요.'):'주요 경유지와 방문 순서';
+ const course=activeCourse();
+ if(course?.id!==id)return;
+ const model=readyTerrain(course),elevation=model?.data.elevationStatus,showScale=model&&elevation!=='UNAVAILABLE'&&!state.force2D;
+ $('#terrainScale').hidden=!showScale;
+ if(showScale)$('#terrainScale').textContent=`해발 ${Math.round(model.min)}–${Math.round(model.max)}m · 높이 2배 · 격자 약 ${Math.round(model.data.grid.spacingGroundMeters??90)}m`;
+ const road=actualRoadLegs(course).length>0;
+ const geometry=road?'OSRM 도로 경로':course.previewGeometryStatus==='LOADING'?'도로선 불러오는 중':course.previewGeometryStatus==='UNAVAILABLE'?'도로선 미확보 · 방문 순서':'경유지 방문 순서';
+ const relief=elevation==='PARTIAL'?'일부 고도 미확인':elevation==='UNAVAILABLE'?'고도 자료 없음':'';
+ const coverage=[geometry,!state.force2D?relief:''].filter(Boolean).join(' · ');
+ $('#sceneSubcaption').textContent=coverage;
+ $('#geometryRetry').hidden=course.previewGeometryStatus!=='UNAVAILABLE';
+ $('.scene-credit').textContent=(showScale?'Copernicus GLO-90 · ':'')+(road?'OSRM · © OpenStreetMap':'전체 방문 순서');
 }
 function terrainStatus(status){
- const r=routes.find(r=>r.id===status.id);if(!r||state.selected!==status.id)return;
- $('#terrainRetry').hidden=status.state==='loading';
+ const r=activeCourse();if(!r||terrainKey(r)!==status.key)return;
+ const previous=terrainModels.get(r.id);
  if(status.state==='ready'){
-  status.model.requestStamp=r.route?.generatedAt;status.model.previewRenderer=status.renderer;status.model.previewUnavailable=false;terrainModels.set(r.id,status.model);while(terrainModels.size>8)terrainModels.delete(terrainModels.keys().next().value);
-  refreshCoursePreview(r);showTerrainSummary(r.id);
-  if(status.model.data.elevationStatus==='UNAVAILABLE'){$('#sceneSubcaption').textContent='고도 자료가 없어 경유지 지도로 보여드려요.';$('#terrainRetry').hidden=false;}
-  else if(status.renderer!=='webgl')$('#sceneSubcaption').textContent='이 기기에서는 간단한 경유지 지도로 보여드려요.';
-  $('.scene-credit').textContent=status.model.data.elevationStatus!=='UNAVAILABLE'&&status.renderer==='webgl'?'실제 고도 · Copernicus GLO-90 · © OpenStreetMap':'경유지 방문 순서 · 실제 도로와 다를 수 있어요.';
-  if(status.model.data.elevationStatus==='PARTIAL')$('#terrainRetry').hidden=false;
-  $('#tourBtn').disabled=status.model.data.elevationStatus==='UNAVAILABLE'||status.renderer!=='webgl';
- }else if(status.state==='loading'){
-  $('#courseFallback').hidden=false;$('#sceneSubcaption').textContent='주변 지형을 불러오는 중이에요.';$('.scene-credit').textContent='경유지를 먼저 살펴보세요.';
+  status.model.requestStamp=status.key;status.model.previewUnavailable=false;
+  terrainModels.set(r.id,status.model);
+  while(terrainModels.size>3)terrainModels.delete(terrainModels.keys().next().value);
+  $('#terrainRetry').hidden=!['PARTIAL','UNAVAILABLE'].includes(status.model.data.elevationStatus);
  }else{
-  const model=terrainModels.get(r.id);if(model)model.previewUnavailable=true;
-  console.warn(JSON.stringify({event:'terrain_failed',code:status.error||'TERRAIN_UNAVAILABLE'}));
-  $('#courseFallback').hidden=false;$('#sceneSubcaption').textContent='3D 지형을 불러오지 못해 간단한 지도로 보여드려요.';$('#terrainRetry').hidden=false;$('#tourBtn').disabled=true;
+  if(previous)previous.previewUnavailable=true;
+  $('#terrainRetry').hidden=status.state==='loading'||status.error==='WEBGL_CONTEXT_LOST';
  }
+ refreshCoursePreview(r);showTerrainSummary(r.id);
+ if(status.error==='WEBGL_CONTEXT_LOST')$('#sceneSubcaption').textContent+=' · 3D 복구 대기 중';
 }
 function startTerrain(){
- return import('./terrain-view.js').then(({createTerrainView})=>{sceneAPI=createTerrainView({canvas:$('#terrainCanvas'),host:$('#landscape'),labelLayer:$('#sceneLocations'),isInteractive:()=>!state.drivingPreview,onStatus:terrainStatus});if(activeCourse())sceneAPI.setRoute(activeCourse());sceneAPI.weather(state);}).catch(()=>{const r=activeCourse();if(r)refreshCoursePreview(r);$('#sceneLoading')?.remove();$('#sceneSubcaption').textContent='간단한 경유지 지도로 보여드려요.';$('#terrainRetry').hidden=false;$('#tourBtn').disabled=true;});
+ return import('./terrain-view.js').then(({createTerrainView})=>{sceneAPI=createTerrainView({canvas:$('#terrainCanvas'),host:$('#landscape'),labelLayer:$('#sceneLocations'),isInteractive:()=>!state.drivingPreview,onStatus:terrainStatus});if(canPreview())syncSelection();else sceneAPI.weather(state);}).catch(()=>{const r=activeCourse();if(r)refreshCoursePreview(r);$('#sceneLoading')?.remove();$('#sceneSubcaption').textContent='간단한 경유지 지도로 보여드려요.';$('#terrainRetry').hidden=false;$('#tourBtn').disabled=true;});
 }
 $('#terrainRetry').addEventListener('click',()=>{const r=activeCourse();if(!r)return;state.force2D=false;if(sceneAPI)sceneAPI.retry();else startTerrain();});
+$('#geometryRetry').addEventListener('click',()=>{const r=activeCourse();if(r?.previewGeometryStatus==='UNAVAILABLE'){r.previewGeometryStatus=null;loadPreviewGeometry(r);}});
 $('#previewMode').addEventListener('click',()=>{const r=activeCourse();if(!r)return;state.force2D=!state.force2D;refreshCoursePreview(r);showTerrainSummary(r.id);});
-window.addEventListener('pagehide',()=>{sceneAPI?.dispose();sceneAPI=null;});
+window.addEventListener('pagehide',()=>{cancelPreviewGeometry();sceneAPI?.dispose();sceneAPI=null;});
 window.addEventListener('pageshow',event=>{if(!event.persisted)return;const canvas=$('#terrainCanvas');canvas.replaceWith(canvas.cloneNode(false));terrainModels.clear();startTerrain();});
 startTerrain();
 
@@ -665,7 +759,7 @@ async function showMockChargers(id){const r=recommendations.find(x=>x.id===id), 
 
 // The server owns each preview and issues at most one destination replacement.
 function navigationConditions(){return {vehicleType:state.vehicle,batteryPercent:state.vehicle==='ev'?+$('#battery').value:null,estimatedRangeKm:state.vehicle==='ev'?+$('#range').value:null,walking:$('#walking').checked,availableMinutes:+$('#duration').value};}
-function verifiedRoadHtml(result,r){const line=actualRoadPoints({route:result.route}).length>1;const battery={NOT_APPLICABLE:'일반 차량',INSUFFICIENT_INPUT:'배터리 입력 부족',ESTIMATED_SUFFICIENT:'입력값 기준 주행 가능 범위',CHARGING_MAY_BE_NEEDED:'충전이 필요할 수 있음'}[result.batteryStatus]||'별도 확인 필요';return '<p>실제 도로 연결을 확인했어요. '+(line?'제공된 도로선을 표시할 수 있어요.':'도로선 자료는 없어 경유지와 방문 순서로 보여드려요.')+'</p><p>'+result.route.distanceKm+'km · '+timeText(Math.ceil(result.route.totalSeconds/60))+'</p><p>'+battery+(result.withinAvailableMinutes===false?' · 설정한 시간을 초과해요.':'')+' · 현재 통행과 주차는 별도 확인해 주세요.</p>';}
+function verifiedRoadHtml(result,r){const line=actualRoadLegs({...r,route:result.route}).length>0;const battery={NOT_APPLICABLE:'일반 차량',INSUFFICIENT_INPUT:'배터리 입력 부족',ESTIMATED_SUFFICIENT:'입력값 기준 주행 가능 범위',CHARGING_MAY_BE_NEEDED:'충전이 필요할 수 있음'}[result.batteryStatus]||'별도 확인 필요';return '<p>실제 도로 연결을 확인했어요. '+(line?'제공된 도로선을 표시할 수 있어요.':'도로선은 코스 미리보기에서 별도로 불러와요.')+'</p><p>'+result.route.distanceKm+'km · '+timeText(Math.ceil(result.route.totalSeconds/60))+'</p><p>'+battery+(result.withinAvailableMinutes===false?' · 설정한 시간을 초과해요.':'')+' · 현재 통행과 주차는 별도 확인해 주세요.</p>';}
 function showRoadFailure(r,output,error){
  const expired=['INVALID_TICKET','TICKET_EXPIRED','INVALID_SELECTION','SELECTION_EXPIRED'].includes(error.message);
  if(expired){r.navigationTicket=null;r.selectionToken=null;r.vehicleTransferAllowed=false;}
@@ -716,7 +810,7 @@ async function verifyRoad(r,output){
    if(metrics[1])metrics[1].textContent=r.km+'km · 도로 경로';
    const arrivals=arrivalTimes(r,departureTimestamp($('#departure').value));
    $$('#detailContent .timeline small').forEach((node,i)=>{const type=r.route.points[i]?.type,label=({ORIGIN:'출발',RETURN:'복귀',DESTINATION:'최종 목적지'})[type]||'경유 '+i;node.textContent=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(arrivals[i]))+' · '+label;});
-   const notice=$('#detailContent .detail-notice');if(notice)notice.textContent='실제 도로 연결을 확인했어요. 현재 통행·명소 진입·주차와 소요 시간은 달라질 수 있어요. 3D는 주요 경유지 주변의 지형입니다. 전체 경유지 보기에서 방문 순서를 확인하세요.';
+   const notice=$('#detailContent .detail-notice');if(notice)notice.textContent='실제 도로 연결을 확인했어요. 현재 통행·명소 진입·주차와 소요 시간은 달라질 수 있어요. 미리보기에서 전체 코스와 방문 순서를 확인할 수 있어요.';
   }
   return data;
  }catch(e){

@@ -1,5 +1,7 @@
 # Tesla 전체 경유지 어댑터와 Dry-run
 
+현재 Worker와 서명 프록시의 연결, 사용자 승인, 운영 전환 절차는 [WAYPOINTS 서명 프록시 운영 가이드](deploy/tesla-waypoints-proxy/README.md)를 참조한다. 아래 내용은 기존 구현과 실차 시험 이력을 포함한다.
+
 ## 일반 Tesla 경유지 전송
 
 코스 상세의 **경유지 선택 및 Tesla 전송** 또는 차량 설정의 **Tesla 경유지 보내기**에서 `tesla-waypoints.html`을 엽니다. Tesla OAuth의 내비 권한으로 연결한 차량을 선택하고, Google에서 확인한 장소를 방문 순서대로 추가합니다. 코스의 공개 OSM 경유지는 장소명 검색 후보로 표시합니다. 출발지와 개인 복귀 지점은 검색 후보에 들어가지 않으므로 필요한 복귀 장소는 Google에서 직접 선택합니다.

@@ -1,17 +1,18 @@
+import {probeWaypointsProxy,waypointsProxyState} from './tesla-waypoints-proxy';
 import type {Hono,Context} from 'hono';
 import {z} from 'zod';
-import type {Bindings,Session,Plan} from './types';
+import type {Bindings,Session,Plan,WaypointsCommandDiagnostics} from './types';
 import type {Lease} from './repository';
 import {configured,TeslaClient} from './tesla-client';
 import {Failure,now} from './utils';
-import {multiCapabilities,navigationStrategy,verifiedNavigationItinerary,navigationDryRun,requireMultiFeature,dispatchNavigation} from './tesla-navigation';
+import {multiCapabilities,navigationStrategy,verifiedNavigationItinerary,navigationDryRun,requireMultiFeature,requireMultiSend,dispatchNavigation} from './tesla-navigation';
 import {googlePlaceCoverage} from './google-place-mapping';
 import {mapGooglePlace,googlePlacesPolicy} from './google-places';
 import {resolve,addGoogleMappings} from './tickets';
 import type {GooglePlaceReference} from './types';
 type C=Context<Bindings>;
 type Dependencies={lease:(c:C)=>Lease;selected:(s:Session)=>string;outcome:(p:Plan)=>unknown};
-const previewInput=z.object({ticket:z.string().min(1).max(65536),strategy:navigationStrategy.default('GPS_ORDERED')}).strict();
+const previewInput=z.object({ticket:z.string().min(1).max(65536),strategy:navigationStrategy.default('WAYPOINTS')}).strict();
 const planInput=z.object({planId:z.string().uuid()}).strict();
 export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
  const operation=(handler:(c:C)=>Promise<unknown>)=>async(c:C)=>{
@@ -67,7 +68,9 @@ export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
  tesla.post('/navigation/multi/dry-run',operation(async c=>{
   const input=planInput.parse(await c.req.json()),p=await plan(c,input.planId);
   if(p.status!=='NOT_SENT'||p.pending)throw new Failure('DUPLICATE_OR_UNCONFIRMED_COMMAND');
-  const result=navigationDryRun(p.stops,p.multi!.strategy,c.env);p.multi!.dryRunValidated=result.status==='DRY_RUN_VALIDATED';p.multi!.totalCommands=result.commandCount;
+  const proxy=p.multi!.strategy==='WAYPOINTS'&&googlePlaceCoverage(p.stops).complete?await waypointsProxyState(c.env):undefined;
+  p.multi!.proxyState=proxy;
+  const result=navigationDryRun(p.stops,p.multi!.strategy,c.env,proxy);p.multi!.dryRunValidated=result.status==='DRY_RUN_VALIDATED';p.multi!.totalCommands=result.commandCount;
   return {...result,vehicleSuffix:deps.lease(c).data.vehicles[p.vehicle].slice(-4),mappingConfigured:!!c.env.GOOGLE_PLACES_KEY&&c.env.GOOGLE_PLACE_MAPPING_ENABLED==='true',mappingResults:p.multi!.mappingResults??[],planId:p.id,mode:p.mode,stops:p.stops,authorizationStatus:'SESSION_SCOPE_ONLY'};
  }));
  tesla.post('/navigation/multi/send',operation(async c=>{
@@ -78,16 +81,25 @@ export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
   // No attempt is persisted and no token refresh, vehicle lookup or command is
   // performed while either the live flag or a certified serializer is missing.
   const l=deps.lease(c),s=l.data,client=new TeslaClient(c.env,l),base='/api/1/vehicles/'+encodeURIComponent(s.vehicles[deps.selected(s)]);
-  const commands=client.multiNavigationCommands(base,p.multi!.strategy,p.stops);
+  const [wire]=requireMultiSend(c.env,p.multi!.strategy,p.stops);
+  if(p.multi!.proxyState?.proxySupport!=='SUPPORTED')throw new Failure(p.multi!.proxyState?.proxySupport??'DRY_RUN_REQUIRED');
+  const proxy=await probeWaypointsProxy(c.env);
+  p.multi!.proxyState={proxySupport:proxy.proxySupport,proxyBuild:proxy.proxyBuild};
+  const diagnostics:WaypointsCommandDiagnostics={httpStatus:null,result:null,reason:null,elapsedMs:null};
+  p.multi!.diagnostics=diagnostics;
   await client.access();if(!s.commands)throw new Failure('COMMAND_PERMISSION_REQUIRED');
   const vehicle=z.object({response:z.object({state:z.literal('online')})}).safeParse(await client.get(base));
   if(!vehicle.success)throw new Failure('OFFLINE_OR_ASLEEP');
-  await dispatchNavigation(commands,async progress=>{
+  await dispatchNavigation([()=>client.waypointsCommand(base,wire.body,proxy,diagnostics)],async progress=>{
    if(progress.status==='SENDING'&&progress.error==='COMMAND_RESULT_UNKNOWN'&&p.expires<=now())throw new Failure('PLAN_EXPIRED');
    p.status=progress.status;p.pending=progress.pending;p.error=progress.error;
    p.multi!.attemptedCommands=progress.attemptedCommands;p.multi!.acceptedCommands=progress.acceptedCommands;p.multi!.totalCommands=progress.totalCommands;
    await l.save();
   });
+  if(c.env.SAFE_UPSTREAM_DIAGNOSTICS==='true')console.info(JSON.stringify({event:'tesla_waypoints_command',planId:p.id,
+   strategy:'WAYPOINTS',command:wire.command,transport:'SIGNED_WAYPOINTS_PROXY',...p.multi!.proxyState,
+   plannedCommands:p.multi!.totalCommands,attemptedCommands:p.multi!.attemptedCommands,acceptedCommands:p.multi!.acceptedCommands,
+   ...diagnostics,error:p.error,vehicleStatus:p.vehicleStatus}));
   return deps.outcome(p);
  }));
  tesla.post('/navigation/multi/confirm',operation(async c=>{

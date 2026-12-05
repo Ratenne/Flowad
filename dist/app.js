@@ -8,7 +8,7 @@ import {createNaverMapView} from './naver-map.js';
 import {hasFreshRoadProof,requestRoadVerification,roadRetryMessage,roadVerificationCredential} from './navigation-readiness.js';
 import {previewMarkup,actualRoadLegs,terrainKey} from './course-preview.js';
 import {connectionSection,integrations} from './ux-presentation.js';
-import {multiEntryMarkup,multiPreviewMarkup,multiResultMarkup} from './tesla-multi.js';
+import {multiEntryMarkup,multiPreviewMarkup,multiResultMarkup,signedWaypointMessages} from './tesla-multi.js';
 // import {bindGpsTrial,gpsTrialEntry} from './tesla-gps-trial.js';
 import {courseFromApi,bookmarkTemplate,restoreBookmarks,bookmarkCourse,arrivalTimes,applyVerifiedRoute} from './dynamic-courses.js';
 let routes=[];
@@ -1485,7 +1485,7 @@ $('#detailDialog').addEventListener('click',async e=>{
   const expired=['INVALID_TICKET','TICKET_EXPIRED'].includes(error.message);
   const course=preview&&routeForDetail(preview.dataset.teslaMultiPreview);
   if(expired&&course)course.navigationTicket=null;
-  const target=$('#teslaMultiResult')||output;target.textContent=(navigationErrors[error.message]||'전체 코스 점검을 완료하지 못했어요.')+' 차량 명령은 자동으로 다시 보내지 않아요.';
+  const target=$('#teslaMultiResult')||output;target.textContent=(signedWaypointMessages[error.message]||navigationErrors[error.message]||'전체 코스 점검을 완료하지 못했어요.')+' 차량 명령은 자동으로 다시 보내지 않아요.';
   if(expired&&course)showPlanRenewal(output,{mode:'MULTI_STOP',courseId:course.id,strategy:preview.dataset.strategy||'WAYPOINTS'});
  }finally{navigationBusy=false;button.disabled=false;reopenTeslaWork();}
 });

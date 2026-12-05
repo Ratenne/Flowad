@@ -1,3 +1,4 @@
+import {signedWaypointMessages} from '../dist/tesla-multi.js';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
@@ -49,13 +50,13 @@ const fetch=async(url,init)=>{
  };
  return response(result());
 };
-const context=vm.createContext({
+const context=vm.createContext({signedWaypointMessages,
  location:{pathname:'/flowad/tesla-waypoints-trial',hash:''},document:{getElementById:id=>nodes[id],createElement:()=>new Element()},navigator:{clipboard:{writeText:async text=>copied.push(text)}},
  fetch,URLSearchParams,Option:class{constructor(label,value){this.label=label;this.value=value;}},
  FormData:class{constructor(form){this.data=form.data??{}}get(key){return this.data[key]??''}getAll(key){return this.get(key)}}
 });
 let script=readFileSync(new URL('../dist/tesla-waypoints-trial.js',import.meta.url),'utf8');
-script=script.replace(/^import .*\n/,'');
+script=script.replace(/^import .*\n/gm,'');
 vm.runInContext(script,context);
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 async function submit(id,data){
@@ -111,7 +112,7 @@ assert.equal(calls.filter(c=>c.action==='road-check').length,1);
 console.log('PASS: road lookup only runs on request and its failure does not block WAYPOINTS consent or send.');
 
 const normalNodes=Object.fromEntries(Object.keys(nodes).map(id=>[id,new Element()]));
-const normal=vm.createContext({
+const normal=vm.createContext({signedWaypointMessages,
  location:{pathname:'/flowad/tesla-waypoints.html',hash:'#stop=Sejong+Center&stop=DDP'},
  document:{getElementById:id=>normalNodes[id],createElement:()=>new Element()},
  fetch,URLSearchParams,Option:class{constructor(label,value){this.label=label;this.value=value;}},

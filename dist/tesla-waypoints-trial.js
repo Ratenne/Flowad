@@ -1,3 +1,4 @@
+import {signedWaypointMessages} from './tesla-multi.js';
 import {startTeslaLogin} from './tesla-login.js';
 
 const $=id=>document.getElementById(id);
@@ -46,7 +47,7 @@ const errors={
  INVALID_REQUEST:'입력 형식, 장소 개수 또는 조작 횟수를 확인하세요.',
  SESSION_BUSY:'다른 요청을 처리 중입니다. 상태를 갱신하세요.'
 };
-const message=code=>errors[code]||code;
+const message=code=>errors[code]||signedWaypointMessages[code]||code;
 const element=(tag,text)=>Object.assign(document.createElement(tag),{textContent:text});
 const coords=p=>p.latitude.toFixed(6)+', '+p.longitude.toFixed(6);
 let csrf='',accessCode='',busy=false,plan=null,preview=null,draft=[],saved=[],needsRefresh=false;
@@ -119,7 +120,7 @@ function render(){
  $('summary').textContent=preview?[
   preview.vehicleName,preview.command,
   `경유지 ${preview.placeCount}개 · Place ID 검증 ${preview.verifiedCount}/${preview.placeCount} · API 명령 예정 ${preview.dryRun?.plannedCommandCount??0}회`,
-  preview.transport==='EXISTING_PROXY'?'현재 설정된 명령 프록시 사용 · 설치 버전 지원 여부 미확인':preview.transport==='EXISTING_FLEET_REST'?'Fleet REST 사용 · 차량에 따라 서명 필요':'',
+  preview.transport==='SIGNED_WAYPOINTS_PROXY'?['WAYPOINTS 서명 프록시',preview.proxyBuild,preview.proxySupport==='SUPPORTED'?'지원 확인':null].filter(Boolean).join(' · '):'',
   preview.canSend&&consentAvailable()?'승인 후 전송 가능':(preview.blockers?.map(message).join(' / ')||message('PLAN_EXPIRED'))
  ].filter(Boolean).join(' · '):'장소를 검증한 뒤 Dry Run을 실행하세요.';
  $('record').hidden=!plan&&!preview;

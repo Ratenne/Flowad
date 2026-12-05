@@ -1,3 +1,4 @@
+import {proxyConfigurationIssue,signedWaypointsTransport,type ProxyState} from './tesla-waypoints-proxy';
 import {z} from 'zod';
 import type {ActiveDestinationObservation,Env,Coordinate,Point,Stop,Plan} from './types';
 import {destinationBaselineMs} from './types';
@@ -28,31 +29,31 @@ export function waypointNavigationCommand(ids:readonly string[]){
  if(!body.success)throw new Failure('WAYPOINTS_SERIALIZATION_FAILED');
  return {command:'navigation_waypoints_request',body:body.data} as const;
 }
-export function multiCapabilities(env:Env,stops?:Stop[]){
+export function multiCapabilities(env:Env,stops?:Stop[],proxy?:ProxyState){
  const featureEnabled=['dry-run','enabled'].includes(env.TESLA_MULTI_STOP_MODE??''),live=env.TESLA_MULTI_STOP_MODE==='enabled'&&env.TESLA_MULTI_STOP_SEND_ENABLED==='true';
  return {featureEnabled,mode:!featureEnabled?'OFF':live?'EXPLICIT_CONSENT_REQUIRED':'DRY_RUN_ONLY',liveSendEnabled:live,
   commandStatus:'COMMAND_NOT_SENT',vehicleNavigationStatus:'VEHICLE_NAVIGATION_NOT_CONFIRMED',
   limits:{flowadMaxStops:maxNavigationStops,teslaMaxStops:null},
-  transport:env.TESLA_COMMAND_PROXY_URL?'EXISTING_PROXY':'EXISTING_FLEET_REST',
-  installedProxyVersion:'NOT_VERIFIED',sdk:navigationSdk,
+  transport:signedWaypointsTransport,
+  installedProxyVersion:proxy?.proxyBuild??'NOT_VERIFIED',sdk:navigationSdk,
   methods:([
    ['WAYPOINTS','navigation_waypoints_request'],['GPS_ORDERED','navigation_gps_request']
   ] as const).map(([strategy,command])=>{
  const blockers=[
   ...(!live?[featureEnabled?'DRY_RUN_ONLY':'MULTI_STOP_FEATURE_DISABLED']:[]),
-  ...(env.TESLA_COMMAND_PROXY_URL?['PROXY_COMMAND_UNSUPPORTED']:[]),
+  ...(strategy==='GPS_ORDERED'?['GPS_ORDERED_DISABLED']:proxy?.proxySupport==='SUPPORTED'?[]:[proxy?.proxySupport??proxyConfigurationIssue(env)??'PROXY_VERSION_UNVERIFIED']),
   ...(!stops?['ITINERARY_REQUIRED']:strategy==='WAYPOINTS'&&!googlePlaceCoverage(stops).complete?['GOOGLE_PLACE_IDS_REQUIRED']:[])
  ];
  return {strategy,command,endpointDocumented:true,
-   schemaStatus:'REQUIRED_FIELDS_CONFIRMED',serializationAvailable:true,proxySupport:'UNSUPPORTED_AT_SDK_PIN',
+   schemaStatus:'REQUIRED_FIELDS_CONFIRMED',serializationAvailable:true,proxySupport:strategy==='WAYPOINTS'?(proxy?.proxySupport??proxyConfigurationIssue(env)??'PROXY_VERSION_UNVERIFIED'):'GPS_ORDERED_DISABLED',
    fulfillsSingleRequestGoal:strategy==='WAYPOINTS',...(strategy==='GPS_ORDERED'?{orderEvidence:gpsOrderEvidence}:{requiresVerifiedGooglePlaceIds:true}),
    vehicleSupport:'NOT_VERIFIED',realVehicleVerified:false,blockers,canSend:blockers.length===0,
-   transportStatus:env.TESLA_COMMAND_PROXY_URL?'EXISTING_PROXY_COMMAND_SUPPORT_UNCONFIRMED':'DOCUMENTED_FLEET_REST_VEHICLE_MAY_REQUIRE_SIGNING'};})};
+   transportStatus:strategy==='WAYPOINTS'?signedWaypointsTransport:'GPS_ORDERED_DISABLED'};})};
 }
 export function requireMultiFeature(env:Env){if(!['dry-run','enabled'].includes(env.TESLA_MULTI_STOP_MODE??''))throw new Failure('MULTI_STOP_FEATURE_DISABLED');}
 export function multiNavigationOutcome(p:Plan){
  if(p.mode!=='MULTI_STOP')return {};
- return {mode:p.mode,stops:p.stops,attemptedCommands:p.multi?.attemptedCommands,acceptedCommands:p.multi?.acceptedCommands,totalCommands:p.multi?.totalCommands,
+ return {mode:p.mode,stops:p.stops,transport:signedWaypointsTransport,...p.multi?.proxyState,diagnostics:p.multi?.diagnostics,attemptedCommands:p.multi?.attemptedCommands,acceptedCommands:p.multi?.acceptedCommands,totalCommands:p.multi?.totalCommands,
   commandStatus:p.status==='NOT_SENT'?'COMMAND_NOT_SENT':p.status==='API_ACCEPTED'?'COMMAND_API_ACCEPTED':p.status==='SENDING'||['COMMAND_RESULT_UNKNOWN','COMMAND_TIMEOUT'].includes(p.error??'')?'COMMAND_RESULT_UNKNOWN':'COMMAND_REJECTED',
   vehicleNavigationStatus:p.vehicleStatus==='VEHICLE_CONFIRMED'?'VEHICLE_NAVIGATION_CONFIRMED':'VEHICLE_NAVIGATION_NOT_CONFIRMED'};
 }
@@ -106,33 +107,30 @@ export const navigationAdapters:Record<NavigationStrategy,NavigationCommandAdapt
   return stops.map((p,index)=>gpsNavigationCommand(p,index===0?gpsInsertionOrder.REPLACE:gpsInsertionOrder.APPEND));
  }}
 };
-export function navigationDryRun(stops:Stop[],strategy:NavigationStrategy,env:Env){
+export function navigationDryRun(stops:Stop[],strategy:NavigationStrategy,env:Env,proxy?:ProxyState){
  requireMultiFeature(env);
  validateStops(stops);
  const coverage=googlePlaceCoverage(stops);
- const capabilities=multiCapabilities(env,stops);
- const blockers=capabilities.methods.find(method=>method.strategy===strategy)!.blockers;
+ const capabilities=multiCapabilities(env,stops,proxy);
+ const method=capabilities.methods.find(method=>method.strategy===strategy)!;
+ const {blockers,proxySupport}=method;
+ const proxyMetadata={transport:method.transportStatus,proxySupport,proxyBuild:proxy?.proxyBuild};
  const vehicleSupport='NOT_VERIFIED';
- if(strategy==='WAYPOINTS'&&!coverage.complete)return {status:'DRY_RUN_BLOCKED',scope:'SINGLE_REQUEST_PLACE_ID_COVERAGE',
-  strategy,command:navigationAdapters[strategy].command,stopCount:stops.length,commandCount:0,schemaValidated:false,wireRequests:[],
+ if(strategy==='WAYPOINTS'&&!coverage.complete)return {...proxyMetadata,status:'DRY_RUN_BLOCKED',scope:'SINGLE_REQUEST_PLACE_ID_COVERAGE',
+  strategy,command:navigationAdapters[strategy].command,stopCount:stops.length,commandCount:0,attemptedCommands:0,schemaValidated:false,wireRequests:[],
   fulfillsSingleRequestGoal:false,commandStatus:'COMMAND_NOT_SENT',vehicleNavigationStatus:'VEHICLE_NAVIGATION_NOT_CONFIRMED',
   canSend:false,googlePlaceCoverage:coverage,blockers,vehicleSupport,capabilities};
  const commands=navigationAdapters[strategy].serialize(stops);
- return {status:'DRY_RUN_VALIDATED',scope:'SIGNED_ITINERARY_AND_WIRE_PLAN',
+ return {...proxyMetadata,status:'DRY_RUN_VALIDATED',scope:'SIGNED_ITINERARY_AND_WIRE_PLAN',
   commandStatus:'COMMAND_NOT_SENT',vehicleNavigationStatus:'VEHICLE_NAVIGATION_NOT_CONFIRMED',
-  strategy,command:navigationAdapters[strategy].command,stopCount:stops.length,
+  strategy,command:navigationAdapters[strategy].command,stopCount:stops.length,attemptedCommands:0,
   schemaValidated:true,wireRequests:commands,commandCount:commands.length,fulfillsSingleRequestGoal:strategy==='WAYPOINTS'&&commands.length===1,googlePlaceCoverage:coverage,orderSemanticsVerifiedOfficially:strategy==='GPS_ORDERED'?false:null,canSend:blockers.length===0,blockers,vehicleSupport,capabilities};
 }
 export function requireMultiSend(env:Env,strategy:NavigationStrategy,stops:Stop[]):ReadonlyArray<NavigationWireCommand>{
  requireMultiFeature(env);
  if(env.TESLA_MULTI_STOP_MODE!=='enabled'||env.TESLA_MULTI_STOP_SEND_ENABLED!=='true')throw new Failure('MULTI_STOP_SEND_DISABLED');
- const commands=navigationAdapters[strategy].serialize(stops);
- // Respect an existing configured proxy: the inspected official proxy does
- // not forward these unknown commands. Never bypass it automatically.
- if(env.TESLA_COMMAND_PROXY_URL)throw new Failure('PROXY_COMMAND_UNSUPPORTED');
- // Reuse the existing Fleet REST origin. The user-approved request can still
- // be rejected by a vehicle that requires signed protocol support.
- return commands;
+ if(strategy!=='WAYPOINTS')throw new Failure('GPS_ORDERED_DISABLED',403);
+ return navigationAdapters[strategy].serialize(stops);
 }
 
 export type DispatchResult={status:'SENDING'|'API_ACCEPTED'|'API_FAILED';attemptedCommands:number;acceptedCommands:number;totalCommands:number;pending:boolean;error?:string};
@@ -179,9 +177,12 @@ export async function dispatchNavigation(commands:ReadonlyArray<()=>Promise<unkn
   await checkpoint({...state});
   let rejectionCode:string|undefined;
   let result:'ACCEPTED'|'REJECTED'|'UNKNOWN';
-  try{result=commandAcceptance(await command());}catch(e){if(e instanceof Failure&&['UNSUPPORTED_COMMAND','COMMAND_PROTOCOL_REQUIRED'].includes(e.code))rejectionCode=e.code;result=e instanceof Failure&&['PERMISSION_DENIED','REAUTH_REQUIRED','UNSUPPORTED_COMMAND','COMMAND_PROTOCOL_REQUIRED','PAYMENT_REQUIRED','PRECONDITION_FAILED','INCORRECT_REGION','NO_DATA','REQUEST_FAILED'].includes(e.code)?'REJECTED':'UNKNOWN';}
+  try{result=commandAcceptance(await command());}catch(e){
+   rejectionCode=e instanceof Failure?e.code:undefined;
+   result=!rejectionCode||['COMMAND_RESULT_UNKNOWN','COMMAND_TIMEOUT'].includes(rejectionCode)?'UNKNOWN':'REJECTED';
+  }
   if(result==='ACCEPTED'){state.acceptedCommands++;delete state.error;if(state.acceptedCommands<state.totalCommands)await checkpoint({...state});}
-  else{state.status='API_FAILED';state.error=result==='UNKNOWN'?'COMMAND_RESULT_UNKNOWN':state.acceptedCommands?'PARTIAL_COMMAND_ACCEPTANCE':rejectionCode??'COMMAND_REJECTED';state.pending=result==='UNKNOWN'||state.acceptedCommands>0;await checkpoint({...state});return state;}
+  else{state.status='API_FAILED';state.error=result==='UNKNOWN'?(rejectionCode??'COMMAND_RESULT_UNKNOWN'):state.acceptedCommands?'PARTIAL_COMMAND_ACCEPTANCE':rejectionCode??'COMMAND_REJECTED';state.pending=result==='UNKNOWN'||state.acceptedCommands>0;await checkpoint({...state});return state;}
  }
  state.status='API_ACCEPTED';state.pending=true;await checkpoint({...state});return state;
 }

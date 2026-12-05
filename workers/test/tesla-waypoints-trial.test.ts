@@ -3,10 +3,11 @@ import {authenticated,call,config,external,json} from './helpers';
 import {Sessions} from '../src/repository';
 import type {Env,Session} from '../src/types';
 import {now} from '../src/utils';
+import {proxyCapability,proxyFlags,proxyOrigin} from './waypoints-proxy-fixture';
 
 const route='navigation/waypoints-trial/';
 const accessCode='test-only-waypoints-access-code-not-a-secret';
-const flags:Partial<Env>={TESLA_CLIENT_ID:'fake-id',TESLA_CLIENT_SECRET:'fake-secret',
+const flags:Partial<Env>={...proxyFlags,TESLA_CLIENT_ID:'fake-id',TESLA_CLIENT_SECRET:'fake-secret',
  TESLA_REDIRECT_URI:'https://flowad.test/api/tesla/callback',TESLA_WAYPOINTS_TRIAL_ENABLED:'true',
  TESLA_WAYPOINTS_TRIAL_ACCESS_CODE:accessCode,TESLA_MULTI_STOP_MODE:'enabled',TESLA_MULTI_STOP_SEND_ENABLED:'true',
  GOOGLE_PLACES_KEY:'test-key',ROAD_ROUTING_URL:'https://roads.test',GOOGLE_PLACE_MAPPING_ENABLED:'false'};
@@ -16,9 +17,10 @@ const place=(id:string)=>({id,displayName:{text:'공개 장소 '+id.at(-1)},form
  types:[id===ids[1]?'street_address':'tourist_attraction'],location:coord});
 const road=()=>json({code:'Ok',waypoints:[{location:[coord.longitude,coord.latitude],distance:0}]});
 const online=()=>json({response:{state:'online'}});
-const accepted=()=>json({response:{result:true,reason:''}});
+const accepted=()=>json({signedCommandAttempted:true,teslaHttpStatus:200,response:{result:true}});
 function setupUpstream(command:()=>Response|Promise<Response>=accepted){
- return external((url)=>{
+ return external((url,init)=>{
+  if(url===proxyOrigin+'/capabilities')return proxyCapability(init);
   if(url.includes('/command/'))return command();
   if(url.includes('/nearest/'))return road();
   if(url.includes('/places:searchText'))return json({places:ids.map(place)});
@@ -98,6 +100,26 @@ it('previews one ordered command with zero Tesla calls, requires approval, then 
  expect(commandCalls(fn)).toHaveLength(1);
 });
 
+it.each([
+ ['PROXY_NOT_CONFIGURED',undefined],
+ ['PROXY_UNAVAILABLE',()=>json({},503)],
+ ['PROXY_AUTH_FAILED',()=>json({},403)],
+ ['PROXY_COMMAND_UNSUPPORTED',()=>json({},404)],
+ ['PROXY_VERSION_UNVERIFIED',(init?:RequestInit)=>proxyCapability(init,{build:'unapproved-build'})],
+ ['PROXY_KEY_MISSING',(init?:RequestInit)=>proxyCapability(init,{keyStatus:'PROXY_KEY_MISSING'})]
+] as const)('blocks approved sends with %s and keeps the verified itinerary',async(code,reply)=>{
+ const fn=external((url,init)=>{
+  if(url===proxyOrigin+'/capabilities'&&reply)return reply(init);
+  if(url.includes('/v1/places/'))return json(place(new URL(url).pathname.split('/').at(-1)!));
+  throw Error('unexpected upstream');
+ });
+ const a=await prepared(reply?{}:{TESLA_WAYPOINTS_PROXY_ENABLED:undefined});
+ expect(a.p).toMatchObject({canSend:false,verifiedCount:3,commandCount:1,schemaValidated:true,
+  attemptedCommands:0,transport:'SIGNED_WAYPOINTS_PROXY',proxySupport:code,blockers:[code]});
+ expect(await a.send()).toEqual({error:code});
+ expect(commandCalls(fn)).toHaveLength(0);
+});
+
 it('blocks parallel sends with the D1 lease and checks the attempt before calling Tesla',async()=>{
  let enter!:()=>void,release!:()=>void;
  const entered=new Promise<void>(resolve=>{enter=resolve;}),wait=new Promise<void>(resolve=>{release=resolve;});
@@ -120,11 +142,13 @@ it.each(['expired','changed','dry-only'])('blocks sending an %s plan without acc
 });
 
 it.each([
- ['reject',()=>json({response:{result:false,reason:'private TEST-VIN'}}),'REJECTED','COMMAND_REJECTED',200,'REDACTED'],
- ['unsigned',()=>json({error:'Tesla Vehicle Command Protocol required for TEST-VIN'},400),'API_ERROR','COMMAND_PROTOCOL_REQUIRED',400,'REDACTED'],
- ['unsupported proxy',()=>json({error:'invalid_command'},400),'API_ERROR','UNSUPPORTED_COMMAND',400,'invalid_command'],
- ['upstream 503',()=>json({},503),'RESULT_UNKNOWN','COMMAND_RESULT_UNKNOWN',503,null],
- ['ambiguous 200',()=>json({response:{}}),'RESULT_UNKNOWN','COMMAND_RESULT_UNKNOWN',200,null],
+ ['reject',()=>json({signedCommandAttempted:true,teslaHttpStatus:200,response:{result:false,reason:'private TEST-VIN'}}),'REJECTED','COMMAND_REJECTED',200,null],
+ ['protocol',()=>json({signedCommandAttempted:true,teslaHttpStatus:403,error:'COMMAND_PROTOCOL_REQUIRED'},403),'API_ERROR','COMMAND_PROTOCOL_REQUIRED',403,'COMMAND_PROTOCOL_REQUIRED'],
+ ['permission',()=>json({signedCommandAttempted:false,teslaHttpStatus:403,error:'PERMISSION_DENIED'},403),'API_ERROR','PERMISSION_DENIED',403,'PERMISSION_DENIED'],
+ ['virtual key',()=>json({signedCommandAttempted:false,error:'VIRTUAL_KEY_REQUIRED',failureStage:'VCP_SESSION'},403),'API_ERROR','VIRTUAL_KEY_REQUIRED',null,'VIRTUAL_KEY_REQUIRED'],
+ ['proxy authentication',()=>json({signedCommandAttempted:false,error:'PROXY_AUTH_FAILED'},403),'API_ERROR','PROXY_AUTH_FAILED',null,'PROXY_AUTH_FAILED'],
+ ['upstream 503',()=>json({signedCommandAttempted:true,teslaHttpStatus:503,error:'COMMAND_RESULT_UNKNOWN'},503),'RESULT_UNKNOWN','COMMAND_RESULT_UNKNOWN',503,'COMMAND_RESULT_UNKNOWN'],
+ ['ambiguous 200',()=>json({signedCommandAttempted:true,teslaHttpStatus:200}),'RESULT_UNKNOWN','COMMAND_RESULT_UNKNOWN',200,null],
  ['network',()=>{throw Error('TEST-VIN');},'RESULT_UNKNOWN','COMMAND_RESULT_UNKNOWN',null,null]
 ] as const)('records %s, sanitizes diagnostics, and never falls back',async (_case,reply,apiStatus,error,httpStatus,reason)=>{
  const fn=setupUpstream(reply),a=await prepared({SAFE_UPSTREAM_DIAGNOSTICS:'true',TESLA_COMMAND_PROXY_URL:'https://proxy.test'});
@@ -133,7 +157,7 @@ it.each([
   expect(await a.send()).toMatchObject({apiStatus,error,diagnostics:{httpStatus,reason,elapsedMs:expect.any(Number)},attemptedCommands:1});
   expect(await a.send()).toEqual({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND'});
   expect(commandCalls(fn)).toHaveLength(1);
-  expect(commandCalls(fn)[0][0]).toBe('https://proxy.test/api/1/vehicles/TEST-VIN/command/navigation_waypoints_request');
+  expect(commandCalls(fn)[0][0]).toBe(proxyOrigin+'/api/1/vehicles/TEST-VIN/command/navigation_waypoints_request');
   expect(JSON.stringify(log.mock.calls)).not.toMatch(/TEST-VIN|mock_place_id|test-access|공개 주소/);
  }finally{log.mockRestore();}
 });
@@ -150,7 +174,8 @@ const snaps=[
 ];
 const routed=()=>json({code:'Ok',waypoints:snaps,routes:[{legs:[{distance:4467.8,duration:383.4}]}]});
 function routeFixture(routeResponse:(url:string)=>Response,nearestResponse=()=>json({detail:'Not Found'},404)){
- return external(url=>{
+ return external((url,init)=>{
+  if(url===proxyOrigin+'/capabilities')return proxyCapability(init);
   if(url.includes('/v1/places/'))return json(realPlaces.find(p=>p.id===new URL(url).pathname.split('/').at(-1)));
   if(url.includes('/nearest/'))return nearestResponse();
   if(url.includes('/route/'))return routeResponse(url);
@@ -171,7 +196,7 @@ it('produces the exact two-place Dry Run without calling either production road 
   schemaValidated:true,fulfillsSingleRequestGoal:true,canSend:true,attemptedCommands:0,
   wireRequests:[{command:'navigation_waypoints_request',body:{waypoints:'refId:ChIJ-YkwTeuifDURjYmxWXJ0g9w,refId:ChIJ8xRYr29FezUR3AtFqx2pIlw'}}]
  });
- expect(fn.mock.calls.map(([url])=>String(url))).toEqual([expect.stringContaining('/places/'),expect.stringContaining('/places/')]);
+ expect(fn.mock.calls.map(([url])=>String(url))).toEqual([expect.stringContaining('/places/'),expect.stringContaining('/places/'),proxyOrigin+'/capabilities']);
  expect(commandCalls(fn)).toHaveLength(0);
 });
 
@@ -220,12 +245,12 @@ it.each(['nearest outage','route outage','route missing','disconnected route'])(
  const callCount=fn.mock.calls.length;
  const dry=await a.trial('dry-run',{placeIds:realIds}) as {planId:string;dryRun:{approval:string}};
  expect(dry).toMatchObject({canSend:true,attemptedCommands:0});
- expect(fn.mock.calls).toHaveLength(callCount);
+ expect(fn.mock.calls).toHaveLength(callCount+1);
  const approval={planId:dry.planId,approval:dry.dryRun.approval,parked:true,acceptRouteReplacement:true};
  expect(await a.trial('send',{...approval,acceptRouteReplacement:false})).toEqual({error:'INVALID_REQUEST'});
  expect(commandCalls(fn)).toHaveLength(0);
  expect(await a.trial('send',approval)).toMatchObject({apiStatus:'ACCEPTED',attemptedCommands:1});
- expect(fn.mock.calls).toHaveLength(callCount+2);
+ expect(fn.mock.calls).toHaveLength(callCount+4);
  expect(commandCalls(fn)).toHaveLength(1);
 });
 
@@ -252,7 +277,8 @@ it('rejects approval when Google identity coordinates change after Dry Run',asyn
  changed=true;
  await a.trial('verify',{placeId:realIds[0],refreshDetails:true});
  expect(await a.trial('send',{planId:dry.planId,approval:dry.dryRun.approval,parked:true,acceptRouteReplacement:true})).toEqual({error:'DRY_RUN_REQUIRED'});
- expect(fn.mock.calls).toHaveLength(3);
+ expect(fn.mock.calls).toHaveLength(4);
+ expect(commandCalls(fn)).toHaveLength(0);
 });
 
 it('isolates a disconnected batch by checking pairs without failing connected places',async()=>{
@@ -283,7 +309,7 @@ it('uses the same WAYPOINTS approval flow on the regular surface with the trial 
  const dry=await post('dry-run',{placeIds:realIds}) as {planId:string;dryRun:{approval:string}};
  expect(dry).toMatchObject({mode:'WAYPOINTS',canSend:true,attemptedCommands:0,commandCount:1,
   wireRequests:[{command:'navigation_waypoints_request',body:{waypoints:realIds.map(id=>'refId:'+id).join(',')}}]});
- expect(fn.mock.calls.map(([url])=>String(url))).toEqual([expect.stringContaining('/places/'),expect.stringContaining('/places/')]);
+ expect(fn.mock.calls.map(([url])=>String(url))).toEqual([expect.stringContaining('/places/'),expect.stringContaining('/places/'),proxyOrigin+'/capabilities']);
  const approve={planId:dry.planId,approval:dry.dryRun.approval,parked:true,acceptRouteReplacement:true};
  expect(await post('send',{...approve,parked:false})).toEqual({error:'INVALID_REQUEST'});
  expect(commandCalls(fn)).toHaveLength(0);

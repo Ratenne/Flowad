@@ -9,6 +9,9 @@ export interface Env {
   TESLA_CLIENT_SECRET?: string;
   TESLA_REDIRECT_URI?: string;
   TESLA_COMMAND_PROXY_URL?: string;
+  TESLA_WAYPOINTS_PROXY_URL?: string;
+  TESLA_WAYPOINTS_PROXY_ENABLED?: string;
+  TESLA_WAYPOINTS_PROXY_AUTH_SECRET?: string;
   TESLA_MULTI_STOP_MODE?: string; // absent/off, dry-run, enabled (explicit consent still required)
   TESLA_MULTI_STOP_SEND_ENABLED?: string;
   TESLA_GPS_TRIAL_ENABLED?: string;
@@ -77,9 +80,14 @@ export interface TrialPlaceEvidence {
 export interface TrialPlace extends TrialPlaceEvidence {
   name:string; address:string; types:string[];
 }
+export interface WaypointsCommandDiagnostics {
+  httpStatus:number|null; result:boolean|null; reason:string|null; elapsedMs:number|null;
+  signedCommandAttempted?:boolean; failureStage?:string;
+}
 export interface WaypointsTrial {
   placeIds:string[]; vehicleName:string; dryRunApproval?:string; placeEvidenceHash?:string;
-  diagnostics?:{httpStatus:number|null; result:boolean|null; reason:string|null; elapsedMs:number|null};
+  diagnostics?:WaypointsCommandDiagnostics;
+  proxyState?:{proxySupport:string;proxyBuild?:string};
   observation?:import('./tesla-waypoints-trial').TrialObservation;
 }
 export interface Plan {
@@ -94,6 +102,8 @@ export interface Plan {
     dryRunValidated: boolean; attemptedCommands: number; acceptedCommands: number;
     mappingResults?:Array<{order:number;name:string;status:string;reason?:string;cached?:boolean;searchCalls:number;detailsCalls:number}>;
     totalCommands: number | null;
+    proxyState?:{proxySupport:string;proxyBuild?:string};
+    diagnostics?:WaypointsCommandDiagnostics;
   };
   roadVerified?: boolean;
   destinationBeforeSend?: 'MATCHED'|'DIFFERENT';

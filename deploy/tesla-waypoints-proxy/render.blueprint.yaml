@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: flowad-waypoints-proxy
+    runtime: docker
+    plan: free
+    rootDir: deploy/tesla-waypoints-proxy
+    autoDeployTrigger: 'off'
+    healthCheckPath: /readyz
+    envVars:
+      - key: TESLA_VCP_KEY_FILE
+        value: /etc/secrets/tesla-vcp.pem
+      - key: TESLA_VCP_PUBLIC_KEY_SHA256
+        sync: false
+      - key: TESLA_WAYPOINTS_PROXY_AUTH_SECRET
+        sync: false

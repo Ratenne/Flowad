@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { Env, Session, Stop } from './types';
-import {requireMultiSend,type NavigationStrategy,waypointNavigationCommand} from './tesla-navigation';
+import type { Env, Session, WaypointsCommandDiagnostics } from './types';
+import {postSignedWaypoints,probeWaypointsProxy} from './tesla-waypoints-proxy';
 import type { Lease } from './repository';
 import { Failure, httpJson, httpsBase, now } from './utils';
 export const AUDIENCE='https://fleet-api.prd.na.vn.cloud.tesla.com';
@@ -53,32 +53,28 @@ export class TeslaClient {
     if(!/^\/api\/1\/vehicles\/[^/]+\/command\/navigation_gps_request$/.test(path))throw new Failure('UNSUPPORTED_COMMAND');
     return this.sendNavigation(path,body,observe);
   }
-  async waypointsTrialCommand(path:string,ids:readonly string[],observe:(data:CommandDiagnostics)=>void,beforeSend:()=>Promise<void>){
-    if(!/^\/api\/1\/vehicles\/[^/]+$/.test(path))throw new Failure('INVALID_DESTINATION');
-    const wire=waypointNavigationCommand(ids);
-    return this.sendNavigation(path+'/command/'+wire.command,wire.body,observe,beforeSend);
+  async waypointsCommand(path:string,body:unknown,proxy:Awaited<ReturnType<typeof probeWaypointsProxy>>,
+    diagnostics:WaypointsCommandDiagnostics,beforeSend?:()=>Promise<void>){
+    const token=await this.access();
+    if(!this.lease.data.commands)throw new Failure('COMMAND_PERMISSION_REQUIRED');
+    await beforeSend?.();
+    const started=Date.now();
+    try{
+      return await postSignedWaypoints(proxy,path,body,token,reply=>{
+        diagnostics.httpStatus=reply.teslaHttpStatus??null;
+        diagnostics.result=reply.response?.result??null;
+        diagnostics.reason=reply.error??null;
+        diagnostics.signedCommandAttempted=reply.signedCommandAttempted;
+        diagnostics.failureStage=reply.failureStage;
+      });
+    }finally{diagnostics.elapsedMs=Date.now()-started;}
   }
-  private async sendNavigation(path:string,body:unknown,observe?:(data:CommandDiagnostics)=>void,beforeSend?:()=>Promise<void>){
+  private async sendNavigation(path:string,body:unknown,observe?:(data:CommandDiagnostics)=>void){
     const base=this.env.TESLA_COMMAND_PROXY_URL?httpsBase(this.env.TESLA_COMMAND_PROXY_URL):AUDIENCE;
     if(new URL(base).pathname!=='/')throw new Failure('NOT_CONFIGURED',503);
     const token=await this.access();
     if(!this.lease.data.commands)throw new Failure('COMMAND_PERMISSION_REQUIRED');
-    await beforeSend?.();
     return this.request(base+path,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify(body)},true,observe);
-  }
-  multiNavigationCommands(path:string,strategy:NavigationStrategy,stops:Stop[]):ReadonlyArray<()=>Promise<unknown>>{
-    // Serialization is implemented for Dry-run; live transport remains behind
-    // the independent flag and compatibility certification gate.
-    const commands=requireMultiSend(this.env,strategy,stops);
-    if(!/^\/api\/1\/vehicles\/[^/]+$/.test(path))throw new Failure('INVALID_DESTINATION');
-    if(commands.length!==(strategy==='WAYPOINTS'?1:stops.length)||commands.some(c=>c.command!==(strategy==='WAYPOINTS'?'navigation_waypoints_request':'navigation_gps_request')))throw new Failure('UNSUPPORTED_COMMAND');
-    const base=this.env.TESLA_COMMAND_PROXY_URL?httpsBase(this.env.TESLA_COMMAND_PROXY_URL):AUDIENCE;
-    if(new URL(base).pathname!=='/')throw new Failure('NOT_CONFIGURED',503);
-    return commands.map(command=>async()=>{
-      const token=await this.access();
-      if(!this.lease.data.commands)throw new Failure('PERMISSION_DENIED');
-      return this.request(base+path+'/command/'+command.command,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify(command.body)},true);
-    });
   }
   private async request(url: string, init: RequestInit, command=false, observe?:(data:CommandDiagnostics)=>void): Promise<unknown> {
     try {
@@ -91,8 +87,7 @@ export class TeslaClient {
         console.info(JSON.stringify({event:'tesla_upstream_http',operation,httpStatus:status}));
       }
       if(status===401){delete this.lease.data.tokens;this.lease.data.vehicles={};delete this.lease.data.vehicleNames;delete this.lease.data.selected;throw new Failure('REAUTH_REQUIRED');}
-      const trialProtocolError=observe&&path.endsWith('/navigation_waypoints_request')&&[403,422,501].includes(status);
-      if(command&&(status===400||trialProtocolError)&&r.data&&typeof r.data==='object'){
+      if(command&&status===400&&r.data&&typeof r.data==='object'){
         const error=(r.data as {error?:unknown}).error;
         if(error==='invalid_command')throw new Failure('UNSUPPORTED_COMMAND');
         if(typeof error==='string'&&error.startsWith('Tesla Vehicle Command Protocol required'))throw new Failure('COMMAND_PROTOCOL_REQUIRED');

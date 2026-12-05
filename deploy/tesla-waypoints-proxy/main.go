@@ -1,0 +1,269 @@
+package main
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/teslamotors/vehicle-command/pkg/protocol"
+)
+
+const (
+	build      = "flowad-vcp-1"
+	sdkCommit  = "281b3a70caaef258e2f7dfe0136a2a192b8cb017"
+	command    = "navigation_waypoints_request"
+	authWindow = 45 * time.Second
+)
+
+var (
+	commandPath = regexp.MustCompile("^/api/1/vehicles/([A-HJ-NPR-Z0-9]{17})/command/" + command + "$")
+	opaque      = regexp.MustCompile("^[A-Za-z0-9_-]{43}$")
+	placeID     = regexp.MustCompile("^refId:[A-Za-z0-9_-]{10,512}$")
+)
+
+type result struct {
+	Error                  string           `json:"error,omitempty"`
+	FailureStage           string           `json:"failureStage,omitempty"`
+	TeslaHTTPStatus        int              `json:"teslaHttpStatus,omitempty"`
+	SignedCommandAttempted bool             `json:"signedCommandAttempted"`
+	Response               *commandResponse `json:"response,omitempty"`
+}
+type commandResponse struct {
+	Result bool `json:"result"`
+}
+type sender func(context.Context, string, string, string) result
+type service struct {
+	key       []byte
+	instance  string
+	keyStatus string
+	send      sender
+	mu        sync.Mutex
+	nonces    map[string]time.Time
+	slots     chan struct{}
+}
+
+func digest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+func (s *service) mac(text string) []byte {
+	mac := hmac.New(sha256.New, s.key)
+	mac.Write([]byte(text))
+	return mac.Sum(nil)
+}
+func (s *service) write(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+func (s *service) authorize(r *http.Request, body []byte, expectedInstance string) string {
+	timestamp, nonce, instance := r.Header.Get("X-Flowad-Time"), r.Header.Get("X-Flowad-Nonce"), r.Header.Get("X-Flowad-Instance")
+	seconds, err := strconv.ParseInt(timestamp, 10, 64)
+	now := time.Now()
+	if err != nil || !opaque.MatchString(nonce) || instance != expectedInstance || seconds < now.Add(-authWindow).Unix() ||
+		seconds > now.Add(authWindow).Unix() {
+		return "PROXY_AUTH_FAILED"
+	}
+	supplied, err := base64.RawURLEncoding.DecodeString(r.Header.Get("X-Flowad-Signature"))
+	proof := strings.Join([]string{"v1", r.Method, r.URL.Path, timestamp, nonce, instance, digest(body), digest([]byte(r.Header.Get("Authorization")))}, "\n")
+	if err != nil || !hmac.Equal(supplied, s.mac(proof)) {
+		return "PROXY_AUTH_FAILED"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for value, until := range s.nonces {
+		if !until.After(now) {
+			delete(s.nonces, value)
+		}
+	}
+	if _, used := s.nonces[nonce]; used {
+		return "PROXY_REPLAY"
+	}
+	// This shared, bounded window limits authenticated requests as well as nonce storage.
+	if len(s.nonces) >= 60 {
+		return "PROXY_RATE_LIMIT"
+	}
+	s.nonces[nonce] = time.Unix(seconds, 0).Add(authWindow + time.Second)
+	return ""
+}
+func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" || r.URL.EscapedPath() != r.URL.Path {
+		s.write(w, 404, result{Error: "PROXY_COMMAND_UNSUPPORTED"})
+		return
+	}
+	if r.Method == http.MethodGet && (r.URL.Path == "/healthz" || r.URL.Path == "/readyz") {
+		if r.URL.Path == "/readyz" && s.keyStatus != "READY" {
+			s.write(w, 503, map[string]bool{"ok": false})
+			return
+		}
+		s.write(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	capability := r.Method == http.MethodGet && r.URL.Path == "/capabilities"
+	parts := commandPath.FindStringSubmatch(r.URL.Path)
+	if !capability && (r.Method != http.MethodPost || parts == nil) {
+		s.write(w, 404, result{Error: "PROXY_COMMAND_UNSUPPORTED"})
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 9000))
+	if err != nil {
+		s.write(w, 413, result{Error: "PROXY_INVALID_REQUEST"})
+		return
+	}
+	instance := s.instance
+	if capability {
+		instance = ""
+	}
+	if code := s.authorize(r, body, instance); code != "" {
+		status := 403
+		if code == "PROXY_RATE_LIMIT" {
+			status = 429
+		}
+		s.write(w, status, result{Error: code, FailureStage: "PROXY"})
+		return
+	}
+	if capability {
+		nonce := r.Header.Get("X-Flowad-Nonce")
+		proof := strings.Join([]string{"capability-v1", nonce, s.instance, build, sdkCommit, command, s.keyStatus}, "\n")
+		s.write(w, 200, map[string]string{"protocol": "flowad-waypoints-v1", "instance": s.instance, "build": build, "sdkCommit": sdkCommit,
+			"command": command, "keyStatus": s.keyStatus, "signature": base64.RawURLEncoding.EncodeToString(s.mac(proof))})
+		return
+	}
+	if s.send == nil {
+		s.write(w, 503, result{Error: s.keyStatus, FailureStage: "PROXY"})
+		return
+	}
+	bearer := r.Header.Get("Authorization")
+	wire, err := parseWaypoints(body)
+	if err != nil || !strings.HasPrefix(bearer, "Bearer ") || len(bearer) <= 7 || len(bearer) > 8192 {
+		s.write(w, 400, result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"})
+		return
+	}
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	default:
+		s.write(w, 429, result{Error: "PROXY_RATE_LIMIT", FailureStage: "PROXY"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
+	defer cancel()
+	s.write(w, 200, s.send(ctx, parts[1], bearer, wire))
+}
+func parseWaypoints(body []byte) (string, error) {
+	var input struct {
+		Waypoints string `json:"waypoints"`
+	}
+	d := json.NewDecoder(strings.NewReader(string(body)))
+	d.DisallowUnknownFields()
+	if d.Decode(&input) != nil || d.Decode(&struct{}{}) != io.EOF {
+		return "", errors.New("invalid JSON")
+	}
+	ids := strings.Split(input.Waypoints, ",")
+	if len(ids) < 1 || len(ids) > 16 {
+		return "", errors.New("invalid waypoint count")
+	}
+	for _, id := range ids {
+		if !placeID.MatchString(id) {
+			return "", errors.New("invalid place ID")
+		}
+	}
+	return input.Waypoints, nil
+}
+func loadKey(file, expected string) (protocol.ECDHPrivateKey, string) {
+	if file == "" {
+		return nil, "PROXY_KEY_MISSING"
+	}
+	key, err := protocol.LoadPrivateKey(file)
+	if err != nil {
+		return nil, "PROXY_KEY_INVALID"
+	}
+	pub, err := ecdh.P256().NewPublicKey(key.PublicBytes())
+	if err != nil {
+		return nil, "PROXY_KEY_INVALID"
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil, "PROXY_KEY_INVALID"
+	}
+	fingerprint := sha256.Sum256(der)
+	if hex.EncodeToString(fingerprint[:]) != strings.ToLower(expected) {
+		return nil, "PROXY_KEY_MISMATCH"
+	}
+	return key, "READY"
+}
+func main() {
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		client := http.Client{Timeout: 2 * time.Second}
+		response, err := client.Get("http://127.0.0.1:" + port + "/readyz")
+		if err != nil {
+			os.Exit(1)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "version" {
+		fmt.Println(build, sdkCommit)
+		return
+	}
+	secret, err := base64.RawURLEncoding.DecodeString(os.Getenv("TESLA_WAYPOINTS_PROXY_AUTH_SECRET"))
+	if err != nil || len(secret) != 32 {
+		log.Fatal("configure the 32-byte proxy authentication secret")
+	}
+	key, status := loadKey(os.Getenv("TESLA_VCP_KEY_FILE"), os.Getenv("TESLA_VCP_PUBLIC_KEY_SHA256"))
+	s := &service{key: secret, instance: base64.RawURLEncoding.EncodeToString(randBytes()), keyStatus: status, nonces: make(map[string]time.Time), slots: make(chan struct{}, 2)}
+	if key != nil {
+		s.send = newVCPSender(key)
+	}
+	server := &http.Server{Addr: ":" + port, Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second,
+		WriteTimeout: 27 * time.Second, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0)}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdown)
+	}()
+	log.Printf("%s key status %s", build, status)
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal("proxy failed to listen")
+	}
+	<-shutdownDone
+}
+func randBytes() []byte {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		log.Fatal("unable to initialize replay protection")
+	}
+	return b
+}

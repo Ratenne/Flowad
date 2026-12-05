@@ -6,6 +6,7 @@ import {Sessions} from '../src/repository';
 import {now,Failure} from '../src/utils';
 import {orderedNavigationStops,maxNavigationStops,multiCapabilities,navigationAdapters,dispatchNavigation,requireMultiSend} from '../src/tesla-navigation';
 import {TeslaClient} from '../src/tesla-client';
+import {proxyCapability,proxyFlags,proxyOrigin} from './waypoints-proxy-fixture';
 const options={TESLA_CLIENT_ID:'mock-id',TESLA_CLIENT_SECRET:'mock-secret',TESLA_REDIRECT_URI:'https://flowad.test/api/tesla/callback',TESLA_MULTI_STOP_MODE:'dry-run'};
 const e=()=>config(options);
 function itinerary(roundTrip=true){
@@ -33,7 +34,7 @@ it.each(['WAYPOINTS','GPS_ORDERED'] as const)('dry-runs %s without inventing a T
  expect(provider).not.toHaveBeenCalled();
 });
 it('reports known API/SDK support separately from the unknown installed proxy and vehicle',()=>{
- const caps=multiCapabilities(e());expect(caps.liveSendEnabled).toBe(false);expect(caps.limits.teslaMaxStops).toBeNull();expect(caps.installedProxyVersion).toBe('NOT_VERIFIED');expect(caps.methods.every(m=>m.endpointDocumented&&!m.canSend&&m.schemaStatus==='REQUIRED_FIELDS_CONFIRMED'&&m.proxySupport==='UNSUPPORTED_AT_SDK_PIN')).toBe(true);
+ const caps=multiCapabilities(e());expect(caps.liveSendEnabled).toBe(false);expect(caps.limits.teslaMaxStops).toBeNull();expect(caps.installedProxyVersion).toBe('NOT_VERIFIED');expect(caps.methods.every(m=>m.endpointDocumented&&!m.canSend&&m.schemaStatus==='REQUIRED_FIELDS_CONFIRMED'&&m.proxySupport===(m.strategy==='WAYPOINTS'?'PROXY_NOT_CONFIGURED':'GPS_ORDERED_DISABLED'))).toBe(true);
  expect(multiCapabilities(config()).featureEnabled).toBe(false);
 });
 it('limits the Flowad manifest without truncation and rejects invalid visit order',()=>{
@@ -106,7 +107,7 @@ it('checkpoints each attempt before its mocked effect and never treats malformed
 });
 it.each([new Error('proxy disconnected'),new Failure('COMMAND_TIMEOUT'),new Failure('COMMAND_RESULT_UNKNOWN')])('stops without retry on unknown proxy/Tesla results: %s',async error=>{
  const command=vi.fn(async()=>{throw error;}),next=vi.fn();const result=await dispatchNavigation([command,next],async()=>{});
- expect(result).toMatchObject({pending:true,error:'COMMAND_RESULT_UNKNOWN',attemptedCommands:1,acceptedCommands:0});expect(command).toHaveBeenCalledOnce();expect(next).not.toHaveBeenCalled();
+ expect(result).toMatchObject({pending:true,error:error instanceof Failure?error.code:'COMMAND_RESULT_UNKNOWN',attemptedCommands:1,acceptedCommands:0});expect(command).toHaveBeenCalledOnce();expect(next).not.toHaveBeenCalled();
 });
 it('blocks the first effect if persisting the attempt fails',async()=>{
  const command=vi.fn();await expect(dispatchNavigation([command],async()=>{throw Error('storage unavailable');})).rejects.toThrow();expect(command).not.toHaveBeenCalled();
@@ -122,18 +123,19 @@ it('records partial rejection and API-only acceptance separately',async()=>{
  expect(await dispatchNavigation([rejected],async()=>{})).toMatchObject({status:'API_FAILED',error:'COMMAND_REJECTED',pending:false});
 });
 it.each([[400,'REQUEST_FAILED'],[401,'REAUTH_REQUIRED'],[403,'PERMISSION_DENIED'],[404,'NO_DATA'],[408,'COMMAND_RESULT_UNKNOWN'],[429,'COMMAND_RESULT_UNKNOWN'],[500,'COMMAND_RESULT_UNKNOWN'],[503,'COMMAND_RESULT_UNKNOWN']] as const)('preserves the existing command transport HTTP %s mapping',async(status,code)=>{
- const a=await authenticated({},config({...options,TESLA_COMMAND_PROXY_URL:'https://existing-proxy.test'})),l=await new Sessions(a.env).open(a.id);
+ const a=await authenticated({},config({...options,...proxyFlags,TESLA_COMMAND_PROXY_URL:'https://existing-proxy.test'})),l=await new Sessions(a.env).open(a.id);
  const provider=external(url=>{expect(new URL(url).origin).toBe('https://existing-proxy.test');return json({error:'SYNTHETIC TEST ONLY'},status);});
  await expect(new TeslaClient(a.env,l).command('/api/1/vehicles/TEST-VIN/command/navigation_gps_request',{lat:37,lon:127,order:0})).rejects.toMatchObject({code});expect(provider).toHaveBeenCalledOnce();await l.save(true);
 });
-it('maps signed public points then transmits one ordered batch through mocked Fleet REST only after consent',async()=>{
- const env=config({...options,TESLA_MULTI_STOP_MODE:'enabled',TESLA_MULTI_STOP_SEND_ENABLED:'true',GOOGLE_PLACE_MAPPING_ENABLED:'true',GOOGLE_PLACES_KEY:'mock-only'});
+it('maps signed public points then transmits one ordered batch through the signed proxy only after consent',async()=>{
+ const env=config({...options,...proxyFlags,TESLA_MULTI_STOP_MODE:'enabled',TESLA_MULTI_STOP_SEND_ENABLED:'true',GOOGLE_PLACE_MAPPING_ENABLED:'true',GOOGLE_PLACES_KEY:'mock-only'});
  const a=await authenticated({},env);
  const points=itinerary(false).map(p=>({...p,poiId:'osm:node:'+p.order,region:'부산'}));
  const legs=points.slice(1).map((_,i)=>({fromOrder:i,toOrder:i+1,distanceKm:1,durationSeconds:60,geometry:null}));
  const proof=await issue('dyn-synthetic-map',finish(points,{legs,status:'ROAD_ROUTED',provider:'TEST',geometryStatus:'NOT_AVAILABLE'},0,'UNAVAILABLE',[]),env.NAVIGATION_TICKET_SECRET);
  const commands:unknown[]=[];
  const http=external((url,init)=>{
+  if(url===proxyOrigin+'/capabilities')return proxyCapability(init);
   if(url.endsWith(':searchText')){
    const query=JSON.parse(String(init?.body)).textQuery;
    const match=points.find(p=>p.name+' 부산'===query)!;
@@ -143,19 +145,19 @@ it('maps signed public points then transmits one ordered batch through mocked Fl
    const p=points[Number(url.slice(-1))];return json({location:{latitude:p.latitude,longitude:p.longitude}});
   }
   if(url.endsWith('/command/navigation_waypoints_request')||url.endsWith('/command/navigation_gps_request')){
-   commands.push(JSON.parse(String(init?.body)));return json({response:{result:true}});
+   expect(new URL(url).origin).toBe(proxyOrigin);
+   commands.push(JSON.parse(String(init?.body)));return json({signedCommandAttempted:true,teslaHttpStatus:200,response:{result:true}});
   }
   if(url.endsWith('/vehicles/TEST-VIN'))return json({response:{state:'online'}});
   throw Error('unexpected transport');
  });
- const gps=await(await a.post('navigation/multi/preview',{ticket:proof})).json() as {planId:string};
+ const gps=await(await a.post('navigation/multi/preview',{ticket:proof,strategy:'GPS_ORDERED'})).json() as {planId:string};
  const dry=await(await a.post('navigation/multi/dry-run',{planId:gps.planId})).json();
- expect(dry).toMatchObject({strategy:'GPS_ORDERED',status:'DRY_RUN_VALIDATED',canSend:true,wireRequests:points.slice(1).map((p,i)=>({body:{lat:p.latitude,lon:p.longitude,order:i===0?0:2}})),blockers:[]});
+ expect(dry).toMatchObject({strategy:'GPS_ORDERED',status:'DRY_RUN_VALIDATED',canSend:false,wireRequests:points.slice(1).map((p,i)=>({body:{lat:p.latitude,lon:p.longitude,order:i===0?0:2}})),blockers:['GPS_ORDERED_DISABLED']});
  expect(http).not.toHaveBeenCalled();
  const gpsInput={planId:gps.planId,confirmAllStops:true,replaceNavigation:true};
- expect(await(await a.post('navigation/multi/send',gpsInput)).json()).toMatchObject({commandStatus:'COMMAND_API_ACCEPTED',acceptedCommands:4,vehicleNavigationStatus:'VEHICLE_NAVIGATION_NOT_CONFIRMED'});
- expect(commands.splice(0)).toEqual(points.slice(1).map((p,i)=>({lat:p.latitude,lon:p.longitude,order:i===0?0:2})));
- await a.post('navigation/multi/confirm',{planId:gps.planId,matched:false,confirmedStopCount:0,confirmedVisitOrder:false});
+ expect(await(await a.post('navigation/multi/send',gpsInput)).json()).toMatchObject({error:'GPS_ORDERED_DISABLED',commandStatus:'COMMAND_NOT_SENT'});
+ expect(commands).toEqual([]);
  http.mockClear();
  const {planId}=await(await a.post('navigation/multi/preview',{ticket:proof,strategy:'WAYPOINTS'})).json() as {planId:string};
  expect(await(await a.post('navigation/multi/dry-run',{planId})).json()).toMatchObject({status:'DRY_RUN_BLOCKED',commandCount:0});expect(http).not.toHaveBeenCalled();
@@ -163,7 +165,7 @@ it('maps signed public points then transmits one ordered batch through mocked Fl
  const tracked=await(await a.post('navigation/multi/dry-run',{planId})).json() as {mappingResults:{order:number;searchCalls:number;detailsCalls:number}[]};
  expect(tracked.mappingResults.map(r=>[r.order,r.searchCalls,r.detailsCalls])).toEqual(points.slice(1).map(p=>[p.order,1,1]));
  const body={waypoints:points.slice(1).map(p=>'refId:SyntheticPlace'+p.order).join(',')};
- expect(await(await a.post('navigation/multi/dry-run',{planId})).json()).toMatchObject({wireRequests:[{body}],commandCount:1});
+ expect(await(await a.post('navigation/multi/dry-run',{planId})).json()).toMatchObject({wireRequests:[{body}],commandCount:1,attemptedCommands:0,canSend:true,transport:'SIGNED_WAYPOINTS_PROXY',proxySupport:'SUPPORTED'});
  const input={planId,confirmAllStops:true,replaceNavigation:true};
  expect(await(await a.post('navigation/multi/send',input)).json()).toMatchObject({error:'GOOGLE_PLACE_REVIEW_REQUIRED'});
  expect(await(await a.post('navigation/multi/send',{...input,confirmMappedPlaces:true})).json()).toMatchObject({commandStatus:'COMMAND_API_ACCEPTED',vehicleNavigationStatus:'VEHICLE_NAVIGATION_NOT_CONFIRMED'});

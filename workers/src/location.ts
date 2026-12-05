@@ -21,5 +21,5 @@ locations.get('/map-config',c=>{
   if(!keyId||! /^[A-Za-z0-9_-]{4,200}$/.test(keyId))return c.json({error:'NAVER_MAP_NOT_CONFIGURED'},503);
   const keyParameter=c.env.NAVER_MAP_KEY_PARAMETER??'ncpKeyId';
   if(!['ncpKeyId','ncpClientId'].includes(keyParameter))return c.json({error:'NAVER_MAP_NOT_CONFIGURED'},503);
-  return c.json({provider:'NAVER',keyId,keyParameter});
+  return c.json({provider:'NAVER',keyId,keyParameter,...(c.env.NAVER_MAP_GEOCODING_ENABLED==='true'?{addressSearch:true}:{})});
 });

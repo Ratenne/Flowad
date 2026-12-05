@@ -7,7 +7,7 @@ import {verifyCourse,road,roadSimplified,finish} from './routing';
 import {battery} from './recommendations';
 import {quota} from './repository';
 export const vehicleConditions=z.object({
- vehicleType:z.enum(['ice','ev']).default('ev'),batteryPercent:z.number().min(0).max(100).nullish(),estimatedRangeKm:z.number().positive().max(2000).nullish(),walking:z.boolean().optional(),availableMinutes:z.number().int().min(1).max(1440).optional()
+ vehicleType:z.enum(['ice','ev']).default('ev'),batteryPercent:z.number().min(0).max(100).nullish(),estimatedRangeKm:z.number().positive().max(2000).nullish(),reservePercent:z.number().min(0).max(100).optional(),walking:z.boolean().optional(),availableMinutes:z.number().int().min(1).max(1440).optional()
 });
 export const selectedRequest=vehicleConditions.extend({ticket:z.string().min(1).max(65536)});
 export const roadVerificationRequest=z.union([

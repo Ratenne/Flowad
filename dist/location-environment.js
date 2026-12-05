@@ -8,7 +8,21 @@ export function detectLocationEnvironment({userAgent = '', nativeLocation, nativ
 
 // Device detection chooses UX only. Vehicle API authentication remains server-side.
 export function locationProvider(environment, selection) {
+  if (selection === 'manual') return 'manual';
   return environment.vehicle ? environment.provider : selection === 'vehicle' ? 'tesla' : 'browser';
+}
+
+export function originSource(location) {
+  if (!location) return null;
+  if (location.kind === 'tesla' || location.kind === 'pleos') return 'vehicle';
+  return location.kind === 'gps' ? 'device' : 'manual';
+}
+
+export function sameOrigin(previous, next) {
+  if (!previous || previous.kind !== next.kind || previous.source !== next.source ||
+      previous.quality !== next.quality || previous.vehicleName !== next.vehicleName ||
+      previous.lat !== next.lat || previous.lng !== next.lng) return false;
+  return true;
 }
 
 export function createNativeLocationService(bridge) {

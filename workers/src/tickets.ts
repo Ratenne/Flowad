@@ -28,11 +28,12 @@ export async function issueWithExpiry(id:string,route:Route,secret:string){
 // A selection authorizes a fresh road check. Its signing domain is separate
 // from navigation tickets, and it carries no road proof.
 export async function issueCourseCredentials(id:string,route:Route,secret:string){
+ const selectionExpiresAt=now()+selectionLifetime;
  const [navigationTicket,selectionToken]=await Promise.all([
   issue(id,route,secret),
-  signSnapshot({version:1,expiresAt:now()+selectionLifetime,courseId:id,route:{points:route.points,status:'ESTIMATED_NOT_ROAD_ROUTED'}},secret,selectionDomain)
+  signSnapshot({version:1,expiresAt:selectionExpiresAt,courseId:id,route:{points:route.points,status:'ESTIMATED_NOT_ROAD_ROUTED'}},secret,selectionDomain)
  ]);
- return {navigationTicket,selectionToken};
+ return {navigationTicket,selectionToken,selectionExpiresAt};
 }
 export function resolve(token:string,secret:string){
  return readSnapshot(token,secret,ticketLifetime,'TICKET_EXPIRED','INVALID_TICKET');

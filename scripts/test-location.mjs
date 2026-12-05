@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {validCoordinates} from '../dist/location-service.js';
 import {courseFromApi} from '../dist/dynamic-courses.js';
+import {originSource,sameOrigin} from '../dist/location-environment.js';
 import './test-location-service.mjs';
 import './test-location-environment.mjs';
 
@@ -13,6 +14,7 @@ const nodes = new Map();
 const get = selector => {
   if (!nodes.has(selector)) nodes.set(selector, {
     value: '180', checked: false, textContent: '', open: false,
+    querySelector(){return {};},replaceChildren(){},
     addEventListener(type, handler) { this[type==='close'?'onclose':type] = handler; },
     close() { if(this.open){this.open=false;this.onclose?.();} }
   });
@@ -26,7 +28,7 @@ const context = vm.createContext({
   state: {tab:'all',location: null, weatherSource: 'demo'}, locationRevision: 0,
   locationEnvironment:{vehicle:false,provider:'browser'},
   teslaLocationAbort: null, teslaCsrf:'test',
-  recommendationRequest: 0, recommendationAbort: null, recommendations: [],
+  recommendationRequest: 0, recommendationAbort: null, recommendations: [], routes:[],
   $: get, sceneAPI:null, render() {}, syncSelection() {}, setDrivingPreview() {},
   paintLocation(location) { get('#locationLabel').textContent=location.label; },
   publishLocationStatus(message) { get('#locationStatus').textContent=message; get('#mainLocationStatus').textContent=message; },
@@ -42,6 +44,9 @@ const context = vm.createContext({
     context.state.locating = false;
     context.state.location = location;
   },
+  originSource,sameOrigin,vehicleRecommendationConditions:()=>({vehicleType:'ice'}),
+  showLocationRecovery(message){get('#locationRecovery').textContent=message;},
+  paintLocationEnvironment(){},
   window: {addEventListener(type, handler) { if (type === 'pagehide') pagehide = handler; }},
   document: {addEventListener() {}},
   renderCities() {}, openDialog() {},
@@ -61,7 +66,7 @@ const context = vm.createContext({
 });
 vm.runInContext(
   slice('function cancelLocationRequest()', 'function applyOriginWeather()') +
-  slice('async function updateResults(', 'function saveRoute(') +
+  slice('function applyRecommendationResponse(', 'function saveRoute(') +
   slice("$('#teslaLocation').addEventListener", "$('#teslaDisconnect').addEventListener"), context
 );
 const measure = vm.runInContext('requestLocation()', context);
@@ -147,7 +152,7 @@ assert.equal(measurements,beforeVehicle);
 // Run the actual confirmation and manual-origin handlers, plus applyLocation.
 let addressEffects=0, weatherEffects=0, recommendationEffects=0;
 Object.assign(context,{
-  paintLocationEnvironment(){}, requestPreferredLocation(){}, paintWeather(){}, bookmarks:new Map(),
+  paintLocationEnvironment(){}, requestPreferredLocation(){}, openManualDeparture(){context.cancelLocationRequest();}, paintWeather(){}, bookmarks:new Map(),
   loadWeather(){weatherEffects++;}, updateResults(){recommendationEffects++;},
   lookupLocationAddress(){addressEffects++;},
   openDialog(node){node.open=true;},
@@ -198,12 +203,13 @@ assert.equal(recommendationEffects,3);
 assert.equal(statusLookups,0);
 assert.equal(teslaLookups,4);
 const deadlineFallback=vm.runInContext('requestLocation()',context);
+const beforeFallback=context.state.location;
 finishFix({...gps,accuracy:1500,observedAt:Date.now(),quality:'LOW',accuracyAccepted:false,fallbackUsed:true,userConfirmed:false});
 await deadlineFallback;
-assert.equal(context.state.location.accuracy,1500);
-assert.equal(context.state.location.fallbackUsed,true);
+assert.equal(context.state.location,beforeFallback);
+assert.equal(get('#useApproximateLocation').hidden,false,'A coarse fallback needs explicit confirmation');
 assert.equal(addressEffects,1,'A coarse deadline fallback must not request a precise address');
-assert.equal(weatherEffects,4,'The accepted fallback may start weather/recommendation work without a second confirmation');
+assert.equal(weatherEffects,3,'A coarse deadline fallback must not start weather/recommendation automatically');
 const savedTemplate={id:'dyn-resume-saved',savedTemplate:true};
 const openedSaved=[];
 context.bookmarks.set(savedTemplate.id,savedTemplate);
@@ -223,6 +229,7 @@ const addressContext = vm.createContext({
   state: {location: null}, locationRevision: 0, addressAbort: null,
   createNaverMapView:()=>({show(){},close(){},getSelection(){return mapDraft;}}),window:{addEventListener(){}},
   openDialog(dialog){dialog.open=true;},toast(){},applyLocation(location){confirmedMapOrigins.push(location);addressContext.state.location=location;},
+  cancelLocationRequest(){},clearTeslaLocationIntent(){},
   $: get, AbortController, setTimeout, clearTimeout,
   fetch(url, options) {
     assert.equal(url, './api/location/address');
@@ -273,7 +280,7 @@ assert.equal(get('#locationLabel').textContent,'현재 위치');
 assert.doesNotMatch(get('#mainLocationStatus').textContent,/승인키|JUSO|BROWSER/);
 
 const coarseContext = vm.createContext({
-  state:{}, recommendations:[], $:get,
+  state:{}, recommendations:[], routes:[], $:get,originSource,sameOrigin,
   invalidateLocationWork(){}, setLocating(){}, paintWeather(){}, updateResults(){},
   paintLocation(){}, render(){}, loadWeather(){},
   lookupLocationAddress(){throw Error('Coarse coordinates must not identify an address');}

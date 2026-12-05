@@ -88,11 +88,14 @@ it.each(cities)('generates dynamic routes around %s with bounded D1/Table/Route 
  await seed();const roads=mockRoads(),e=config({ROAD_ROUTING_URL:'https://roads.test'});
  const response=await call('/api/recommendations',{...base,latitude,longitude,vehicleType:'ice'},{env:e});
  expect(response.status).toBe(200);
- const data=await response.json() as {courses:Array<{id:string;score:number;navigationTicket:string;estimatedMinutes:number;route:{points:unknown[];status:string}}> ;diagnostics:{tableCalls:number;routeCalls:number;poiQueries:number}};
+ const data=await response.json() as {courses:Array<{id:string;score:number;navigationTicket:string;estimatedMinutes:number;route:{points:Route['points'];status:string}}> ;diagnostics:{tableCalls:number;routeCalls:number;poiQueries:number}};
  expect(data.courses.length).toBeGreaterThanOrEqual(3);expect(data.courses.length).toBeLessThanOrEqual(5);
  expect(data.diagnostics.tableCalls).toBe(0);expect(data.diagnostics.routeCalls).toBe(0);expect(data.diagnostics.poiQueries).toBeLessThanOrEqual(3);expect(roads).not.toHaveBeenCalled();
  for(const course of data.courses){expect(course.id).toMatch(/^dyn-/);expect(course.estimatedMinutes).toBeLessThanOrEqual(180);expect(course.score).toBeGreaterThanOrEqual(0);expect(course.score).toBeLessThanOrEqual(100);expect(course.route.status).toBe('ESTIMATED_NOT_ROAD_ROUTED');const ticket=await resolve(course.navigationTicket,e.NAVIGATION_TICKET_SECRET);expect(ticket.route.points).toEqual(course.route.points);}
  expect(new Set(data.courses.map(c=>c.id)).size).toBe(data.courses.length);
+ const destinations=data.courses.map(c=>c.route.points.find(p=>p.type==='DESTINATION')?.poiId);
+ expect(destinations.every(Boolean)).toBe(true);
+ expect(new Set(destinations).size).toBeGreaterThanOrEqual(3);
 });
 it('RTree excludes remote/deleted/private candidates without a table scan',async()=>{
  await seed();const db=config().DB;

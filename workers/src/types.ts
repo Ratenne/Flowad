@@ -28,6 +28,7 @@ export interface Env {
   JUSO_MAP_API_KEY?: string;
   NAVER_MAP_KEY_ID?: string;
   NAVER_MAP_KEY_PARAMETER?: string;
+  NAVER_MAP_GEOCODING_ENABLED?: string;
   ALLOWED_ORIGINS: string;
   FRONTEND_URL: string;
   API_PREFIX?: string;

@@ -141,15 +141,27 @@ export async function generate(r:Input,env:Env,signal?:AbortSignal){
  // candidate pool and single-stop alternatives when no multi-stop plan fits.
  if(!r.poiIds&&plans.some(p=>p.indices.length>=2))plans=plans.filter(p=>p.indices.length>=2);
  const selected:Plan[]=[];
+ const visits=new Map<number,number>(),destinations=new Map<number,number>(),sceneryCounts=new Map<string,number>();
  const similarity=(a:Plan,b:Plan)=>{
-  const pa=candidates[a.indices[0]-1],pb=candidates[b.indices[0]-1];
+  const pa=candidates[a.indices.at(-1)!-1],pb=candidates[b.indices.at(-1)!-1];
   const ax=pa.longitude-r.longitude,ay=pa.latitude-r.latitude,bx=pb.longitude-r.longitude,by=pb.latitude-r.latitude;
   const sameDirection=Math.max(0,(ax*bx+ay*by)/Math.max(.00000001,Math.hypot(ax,ay)*Math.hypot(bx,by)));
   return .75*overlap(a.indices,b.indices)+.25*sameDirection;
  };
  while(plans.length&&selected.length<dynamicPolicy.results){
-  plans.sort((a,b)=>(b.score-35*Math.max(0,...selected.map(s=>similarity(b,s))))-(a.score-35*Math.max(0,...selected.map(s=>similarity(a,s)))));
-  selected.push(plans.shift()!);
+  let best=0,bestScore=-Infinity;
+  for(const [index,plan] of plans.entries()){
+   const end=plan.indices.at(-1)!,scenery=candidates[end-1].scenery;
+   const repeatedStops=plan.indices.reduce((sum,id)=>sum+Math.max(0,(visits.get(id)??0)-1),0);
+   const score=plan.score-35*Math.max(0,...selected.map(s=>similarity(plan,s)))
+    -8*(destinations.get(end)??0)-5*repeatedStops-2*(sceneryCounts.get(scenery)??0);
+   if(score>bestScore){best=index;bestScore=score;}
+  }
+  const [plan]=plans.splice(best,1),end=plan.indices.at(-1)!,scenery=candidates[end-1].scenery;
+  selected.push(plan);
+  destinations.set(end,(destinations.get(end)??0)+1);
+  sceneryCounts.set(scenery,(sceneryCounts.get(scenery)??0)+1);
+  for(const id of plan.indices)visits.set(id,(visits.get(id)??0)+1);
  }
  const courses=[];let routingFailed=0,timeExcluded=0,weatherExcluded=0;
  for(const plan of selected){

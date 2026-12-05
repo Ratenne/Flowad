@@ -2,17 +2,19 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {courseFromApi} from '../dist/dynamic-courses.js';
+import {originSource} from '../dist/location-environment.js';
 const source=readFileSync(new URL('../dist/app.js',import.meta.url),'utf8'),nodes=new Map(),requests=[];
 const get=selector=>{if(!nodes.has(selector))nodes.set(selector,{value:'180',checked:false,open:false,textContent:'',addEventListener(type,handler){this[type==='close'?'onclose':type]=handler;},close(){this.open=false;}});return nodes.get(selector);};
 get('#tripMode').value='round';get('#departure').value='now';
 const context=vm.createContext({
  state:{tab:'all',location:{lat:37.5,lng:127,label:'테스트 출발지',kind:'manual'},mood:'all',vehicle:'ice',weather:'sunny',temp:20,wind:2,weatherSource:'demo'},
- recommendations:[],recommendationRequest:0,recommendationAbort:null,sceneAPI:null,
+ recommendations:[],routes:[],recommendationRequest:0,recommendationAbort:null,sceneAPI:null,
  $:get,render(){},syncSelection(){},setDrivingPreview(){},renderCities(){},openDialog(){},toast(){},effectiveRoutes:()=>[],weatherFor:()=>({}),
  courseFromApi,crypto:globalThis.crypto,AbortController,setTimeout:()=>0,clearTimeout(){},
+ originSource,vehicleRecommendationConditions:()=>({vehicleType:'ice'}),
  fetch(url,init){assert.equal(url,'./api/recommendations');return new Promise(resolve=>requests.push({body:JSON.parse(init.body),resolve}));}
 });
-vm.runInContext(source.slice(source.indexOf('async function updateResults('),source.indexOf('function saveRoute(')),context);
+vm.runInContext(source.slice(source.indexOf('function applyRecommendationResponse('),source.indexOf('function saveRoute(')),context);
 const binding=source.indexOf("$('#applySettings').addEventListener");vm.runInContext(source.slice(binding,source.indexOf(';',binding)),context);
 get('#settingsDialog').open=true;
 await context.updateResults();context.state.mood='forest';await context.updateResults();
@@ -31,9 +33,9 @@ const retained=context.recommendations;assert.equal(retained.length,1,'Keep the 
 requests[2].resolve({ok:false,json:async()=>({error:'ROAD_PROVIDER_CHALLENGE'})});await challenged;
 assert.match(get('#resultStatus').textContent,/기존 코스는 유지/);assert.equal(context.recommendations.length,1);assert.doesNotMatch(get('#resultStatus').textContent,/ROAD_|Provider|API/);assert.equal(context.state.recommendationRetryAt,0);
 assert.equal(context.recommendations,retained,'A failed refresh must keep the actual previous objects and tickets');
-let gpsCalls=0,pickerCalls=0;context.locationEnvironment={vehicle:false};context.requestLocation=()=>gpsCalls++;context.showDeparturePicker=()=>pickerCalls++;context.setTab=tab=>{context.state.tab=tab;};
+let lookups=0;context.requestPreferredLocation=()=>lookups++;context.setTab=tab=>{context.state.tab=tab;};
 const heroBinding=source.indexOf("$('#heroLocate').addEventListener");vm.runInContext(source.slice(heroBinding,source.indexOf('});',heroBinding)+3),context);
-context.state.location.kind='gps';get('#heroLocate').click();assert.equal(gpsCalls,0,'Retrying courses must not restart GPS');assert.equal(requests.length,4);
+context.state.location.kind='gps';get('#locationEnvironment').value='device';get('#heroLocate').click();assert.equal(lookups,0,'Retrying courses must not restart GPS');assert.equal(requests.length,4);
 requests[3].resolve({ok:true,json:async()=>({courses:[]})});await new Promise(setImmediate);
 context.state.tab='saved';
 const savedCourse={roundTrip:true,waypoints:[{id:'public-poi'}]};
@@ -43,5 +45,6 @@ requests[4].resolve({ok:true,json:async()=>({courses:[{id:'dyn-saved',name:'저�
 assert.equal((await savedRequest).course.id,'dyn-saved');assert.equal(context.state.tab,'saved');assert.equal(context.recommendations.length,0);
 const general=context.refreshRecommendations();assert.equal(requests[5].body.poiIds,undefined,'Saved waypoints must not leak into a general refresh');
 requests[5].resolve({ok:true,json:async()=>({courses:[]})});await general;
-context.state.location=null;get('#heroLocate').click();assert.equal(pickerCalls,1,'A first request still needs a location');
+get('#locationEnvironment').value='vehicle';get('#heroLocate').click();assert.equal(lookups,1,'Changing source requires a direct lookup');
+context.state.location=null;get('#heroLocate').click();assert.equal(lookups,2,'The first request checks the chosen source directly');
 console.log('PASS: deferred settings, explicit apply, pending-click deduplication, rate-limit cooldown, explicit retry and provider challenge feedback.');

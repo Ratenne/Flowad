@@ -34,7 +34,7 @@ try{
 }finally{globalThis.fetch=originalFetch;retryTerrainData();}
 let loads=0;const data=await(async()=>{globalThis.fetch=async url=>Response.json(String(url).endsWith('manifest.json')?{zoom:0,tiles:{'0/0':{url:'0/0/0.json'}}}:{grid:{width:2,height:2,boundsMercator:[-W,-W,W,W],elevations:[100,120,140,160]}});try{return await dynamicTerrain(local);}finally{globalThis.fetch=originalFetch;}})();
 const loader=makeLatestTerrainLoader(()=>{loads++;return data;});await loader.select(local.id,local);await loader.select(local.id,local);assert.equal(loads,1);loader.evict(local.id,local);await loader.select(local.id,local);assert.equal(loads,2,'Only an explicit retry evicts a cached model');
-const none=connectionSection(local,'none',false);assert.doesNotMatch(none,/data-tesla-preview|data-native-route|Tesla 계정/);assert.match(none,/연동 없이 사용/);
+const none=connectionSection(local,'none',false);assert.doesNotMatch(none,/data-tesla-preview|data-native-route|data-detail-integration/);assert.match(none,/data-open-vehicle/);
 assert.doesNotMatch(connectionSection(local,'pleos',false),/data-native-route|data-tesla-preview/);assert.match(connectionSection(local,'pleos',true),/data-native-route/);
 assert.match(connectionSection(local,'tesla',false,true),/data-tesla-preview/);assert.match(connectionSection(local,'tesla',false,true),/목적지 한 곳 보내기/);assert.doesNotMatch(connectionSection(local,'tesla',false,false),/data-tesla-preview/);
 assert.match(connectionSection(local,'other',false),/data-copy-stops/);assert.doesNotMatch(connectionSection(local,'other',false),/data-tesla-preview/);

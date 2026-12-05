@@ -128,6 +128,7 @@
           <select id="locationEnvironment" aria-label="조회할 위치 선택">
             <option value="device">현재 접속한 기기 위치</option>
             <option value="vehicle">차량 위치</option>
+            <option value="manual">지도에서 직접 설정</option>
           </select>
         </label>
         <p class="location-source-note" id="locationSourceNote">이 기기의 브라우저 위치를 사용합니다. 차량과 같은 곳일 수도 있습니다.</p>
@@ -146,7 +147,7 @@
               <use href="#i-location" />
             </svg><span id="emptyLocateLabel">이 기기 위치에서 추천</span><svg class="arrow">
               <use href="#i-arrow" />
-            </svg></button><button id="demoBtn" class="button-secondary">출발 지역으로 찾기<svg aria-hidden="true" class="arrow">
+            </svg></button><button id="demoBtn" class="button-secondary">지도에서 출발지 설정<svg aria-hidden="true" class="arrow">
               <use href="#i-arrow" />
             </svg></button><small id="catalogStatus">전국 공개 명소를 출발지에서 도로로 연결합니다.</small></div>
         <button id="compareRoutes" type="button" class="button-secondary" hidden disabled>선택 코스 비교</button>
@@ -235,7 +236,7 @@
           </svg></button>
       </div><button id="heroLocate" class="main-action"><span id="mainActionText">내 위치에서 코스 찾기</span><svg>
           <use href="#i-arrow" />
-        </svg></button><button id="selectedDetail" class="main-action" hidden>코스 상세 보기<svg>
+        </svg></button><button id="selectedDetail" class="main-action" hidden><span id="selectedDetailLabel">코스 상세 보기</span><svg>
           <use href="#i-arrow" />
         </svg></button><button id="returnParked" class="return-parked" hidden><span class="park-indicator">P</span>정차
         화면으로 돌아가기<svg>
@@ -277,11 +278,10 @@
         <label class="walk-setting"><input id="walking" type="checkbox" checked><span>잠깐 내려서 산책</span><span
             class="switch" aria-hidden="true"></span></label>
         <div class="location-setting"><span id="locationStatus" role="status">현재 위치를 확인해 주세요.</span><button
-            id="manualLocation">출발 지역 직접 설정<svg>
+            id="manualLocation">지도에서 출발지 설정<svg>
               <use href="#i-arrow" />
-            </svg></button></div><button type="button" class="button-secondary" id="naverMapButton" hidden>네이버 지도
-          확인</button>
-        <p class="settings-note">주소는 도로명주소 서비스로 조회합니다. 지도 열기를 누르면 선택한 출발 위치 주변을 네이버 지도에서 표시합니다.</p>
+            </svg></button></div>
+        <p class="settings-note">지도는 네이버 지도에서 표시하고, 선택한 위치의 주소는 도로명주소 서비스에서 조회합니다.</p>
         <p class="settings-note">위치는 추천 서버로 전송하며 저장하지 않습니다. 날씨 조회에는 약 1km 단위 좌표를 Open-Meteo에 전송합니다.</p>
       </section>
       <section id="settingsVehicle" class="settings-page" role="tabpanel" aria-labelledby="tabVehicle" hidden>
@@ -292,7 +292,7 @@
               <use href="#i-bolt" />
             </svg>전기차</button></div>
         <div id="batteryOption" hidden>
-          <h3>현재 배터리 <span>직접 입력</span></h3>
+          <h3>현재 배터리 <span id="batteryInputSource">직접 입력</span></h3>
           <div class="stepper"><button data-step="battery:-10" aria-label="배터리 10퍼센트 줄이기">−</button><output
               id="batteryValue">70%</output><button data-step="battery:10" aria-label="배터리 10퍼센트 늘리기">+</button></div>
           <label class="setting-row" for="range"><span>완충 주행거리</span><select id="range">
@@ -305,7 +305,7 @@
               <option value="20">20%</option>
               <option value="30">30%</option>
             </select></label>
-          <p class="settings-note">입력한 잔량과 주행거리로 충전 필요량을 추정합니다. 차량 배터리와 자동 연동되지 않습니다.</p>
+          <p class="settings-note">추천과 차량 전송 준비에 같은 배터리 조건을 사용합니다. 직접 값을 바꾸면 직접 입력으로 전환됩니다.</p>
         </div>
         <section class="vehicle-access" aria-labelledby="vehicleAccessTitle">
           <h3 id="vehicleAccessTitle">차량에서 결론 열기</h3>
@@ -333,6 +333,7 @@
               id="teslaDisconnect" class="button-secondary" hidden>연결 해제</button>
             <button id="teslaReading" class="button-secondary" hidden>배터리
               조회</button><button id="teslaLocation" class="button-secondary" hidden>차량 위치 조회</button>
+            <button id="useTeslaRecommendation" class="button-secondary" hidden>이 Tesla를 전기차 추천 조건에 적용</button>
             <p id="teslaData" role="status"></p>
           </div>
         </div>
@@ -395,23 +396,25 @@
       <p id="locationRecovery" role="status"></p><button id="retryLocation" type="button" class="button-secondary">현재 기기 위치 조회</button>
       <button id="useApproximateLocation" type="button" class="button-secondary" hidden>대략적인 기기 위치로 추천</button>
       <button id="recoveryTeslaLocation" type="button" class="button-secondary">차량 위치 조회</button>
-      <p class="settings-note">기기 위치와 차량 위치는 같을 수도, 다를 수도 있습니다. 선택한 위치 출처를 출발지로 사용합니다.</p>
-      <label for="citySearch">출발 지역 검색</label><input id="citySearch" type="search" placeholder="서울, 강릉, 부산…"
+      <button id="naverMapButton" type="button" class="button-secondary">지도에서 직접 설정</button>
+      <details id="cityFallback"><summary>도시 중심으로 출발</summary>
+      <label for="citySearch">도시 이름</label><input id="citySearch" type="search" placeholder="서울, 강릉, 부산…"
         autocomplete="off">
       <div id="cityChoices" class="city-choices"></div>
-      <p class="settings-note">선택한 지역의 중심 좌표로 전국 공개 명소와 도로를 검색합니다. 실제 출발 위치와 차이가 있을 수 있습니다.</p>
+      <p class="settings-note">도시의 중심을 대략적인 출발지로 사용합니다.</p></details>
     </div>
   </dialog>
   <dialog id="naverMapDialog" class="about-dialog" aria-labelledby="naverMapTitle">
     <header class="dialog-header">
-      <h2 id="naverMapTitle">네이버 지도 · 출발 위치</h2><button class="dialog-close" data-close="naverMapDialog" aria-label="지도 닫기"><svg
+      <h2 id="naverMapTitle">출발 위치 직접 설정</h2><button class="dialog-close" data-close="naverMapDialog" aria-label="지도 닫기"><svg
           aria-hidden="true">
           <use href="#i-close" />
         </svg></button>
     </header>
+    <form id="naverAddressForm" hidden><label for="naverAddressQuery">도로명·지번 주소</label><input id="naverAddressQuery" type="search" maxlength="150" required><button type="submit" class="button-secondary">검색</button><p id="naverAddressStatus" role="status"></p><div id="naverAddressResults" class="city-choices"></div><p class="settings-note">검색어와 지도 표시 범위는 네이버 지도에 전달됩니다.</p></form>
     <p id="naverMapStatus" role="status" aria-live="polite"></p>
     <div id="naverMap" role="region" aria-label="선택한 출발 위치의 네이버 지도" style="width:100%;height:55vh;background:#fff"></div>
-    <footer class="dialog-footer"><span>마커를 끌거나 지도에서 위치를 눌러 선택하세요.</span><button id="confirmMapLocation" type="button" class="button-primary" disabled>이 위치에서 출발</button></footer>
+    <footer class="dialog-footer"><button id="mapCityFallback" type="button" class="button-secondary">도시 중심으로 출발</button><button id="mapRetry" type="button" class="button-secondary" hidden>지도 다시 불러오기</button><button id="confirmMapLocation" type="button" class="button-primary" disabled>이 위치에서 출발</button></footer>
   </dialog>
   <dialog id="aboutDialog" class="about-dialog">
     <header class="dialog-header">

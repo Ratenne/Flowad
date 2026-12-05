@@ -62,7 +62,10 @@ public class TeslaStatusController {
   }
  }
 
- record PreviewRequest(String courseId,Double latitude,Double longitude,String ticket,String vehicleType,Double batteryPercent,Double estimatedRangeKm,Boolean walking,Integer availableMinutes){PreviewRequest(String courseId,Double latitude,Double longitude){this(courseId,latitude,longitude,null,null,null,null,null,null);}}
+ record PreviewRequest(String courseId,Double latitude,Double longitude,String ticket,String vehicleType,Double batteryPercent,Double estimatedRangeKm,Double reservePercent,Boolean walking,Integer availableMinutes){
+  PreviewRequest(String courseId,Double latitude,Double longitude){this(courseId,latitude,longitude,null,null,null,null,null,null,null);}
+  PreviewRequest(String courseId,Double latitude,Double longitude,String ticket,String vehicleType,Double batteryPercent,Double estimatedRangeKm,Boolean walking,Integer availableMinutes){this(courseId,latitude,longitude,ticket,vehicleType,batteryPercent,estimatedRangeKm,null,walking,availableMinutes);}
+ }
  record SendRequest(String planId,int order,boolean replaceDestination){}
  record ConfirmRequest(String planId,int order,boolean matched){}
  enum CommandStatus { NOT_SENT, SENDING, API_ACCEPTED, API_FAILED }
@@ -91,6 +94,7 @@ public class TeslaStatusController {
    if(dynamic==null)throw new TeslaIntegration.Failure("ROAD_ROUTE_REQUIRED");
    var conditions=new ObjectMapper().createObjectNode().put("ticket",input.ticket()).put("reuseRoadProof",true).put("vehicleType",input.vehicleType()==null?"ev":input.vehicleType());
    if(input.batteryPercent()!=null)conditions.put("batteryPercent",input.batteryPercent());if(input.estimatedRangeKm()!=null)conditions.put("estimatedRangeKm",input.estimatedRangeKm());if(input.walking()!=null)conditions.put("walking",input.walking());if(input.availableMinutes()!=null)conditions.put("availableMinutes",input.availableMinutes());
+   if(input.reservePercent()!=null)conditions.put("reservePercent",input.reservePercent());
    var verified=dynamic.post("/api/navigation/verify",conditions);
    if(!verified.getStatusCode().is2xxSuccessful())return verified;
    var body=(com.fasterxml.jackson.databind.JsonNode)verified.getBody();

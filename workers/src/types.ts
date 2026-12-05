@@ -74,6 +74,7 @@ export interface Session {
   csrf: string; tokens?: { access: string; refresh: string; expires: number };
   state?: string; requestedLocation?: boolean; requestedCommands?: boolean;
   locationGranted?: boolean; commands?: boolean; returnTo?: string;
-  vehicles: Record<string, string>; selected?: string; lastVehicle?: string; plan?: Plan;
+  work?: { selectionToken:string; name:string; intent:'details'|'transfer'; km:number; minutes:number; expiresAt:number; ready:boolean };
+  vehicles: Record<string, string>; vehicleNames?:Record<string,string>; selected?: string; lastVehicle?: string; plan?: Plan;
   activeDestination?: ActiveDestinationObservation;
 }

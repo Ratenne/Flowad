@@ -33,6 +33,7 @@ export class Lease {
   async save(release = false) {
     if (this.deleted) return;
     const plan=this.data.plan;
+    if(this.data.work&&this.data.work.expiresAt<=now())delete this.data.work;
     if(this.data.activeDestination&&Date.now()-this.data.activeDestination.observedAt>destinationBaselineMs)delete this.data.activeDestination;
     if(plan?.mode==='MULTI_STOP'&&plan.expires<=now()){
       // Retain the command ledger/pending guard but not expired Google location

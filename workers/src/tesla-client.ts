@@ -26,9 +26,12 @@ export class TeslaClient {
       delete s.tokens;await this.lease.save();
       try {
         const t=acceptTokens(s,await this.token({grant_type:'refresh_token',client_id:this.env.TESLA_CLIENT_ID??'',refresh_token:refresh}));
-        s.locationGranted=!!s.locationGranted&&hasScope(t,'vehicle_location');
-        s.commands=!!s.commands&&hasScope(t,'vehicle_cmds');await this.lease.save();
-      } catch {s.vehicles={};delete s.selected;delete s.tokens;await this.lease.save();throw new Failure('REAUTH_REQUIRED');}
+        if(t.scope!==undefined){
+          s.locationGranted=hasScope(t,'vehicle_location');
+          s.commands=hasScope(t,'vehicle_cmds');
+        }
+        await this.lease.save();
+      } catch {s.vehicles={};delete s.vehicleNames;delete s.selected;delete s.tokens;await this.lease.save();throw new Failure('REAUTH_REQUIRED');}
     }
     return s.tokens!.access;
   }
@@ -66,7 +69,7 @@ export class TeslaClient {
         const operation=path.endsWith('/token')?'oauth_token':path==='/api/1/vehicles'?'vehicles':path.endsWith('/vehicle_data_cached')?'reading':path.endsWith('/vehicle_data')?'location':command?navigation:'vehicle_info';
         console.info(JSON.stringify({event:'tesla_upstream_http',operation,httpStatus:status}));
       }
-      if(status===401){delete this.lease.data.tokens;this.lease.data.vehicles={};delete this.lease.data.selected;throw new Failure('REAUTH_REQUIRED');}
+      if(status===401){delete this.lease.data.tokens;this.lease.data.vehicles={};delete this.lease.data.vehicleNames;delete this.lease.data.selected;throw new Failure('REAUTH_REQUIRED');}
       if(status===403)throw new Failure('PERMISSION_DENIED');
       if(command&&status===400&&r.data&&typeof r.data==='object'){
         const error=(r.data as {error?:unknown}).error;

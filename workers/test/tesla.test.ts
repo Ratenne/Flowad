@@ -4,7 +4,7 @@ import { Sessions,cleanup } from '../src/repository';
 import { hash,now } from '../src/utils';
 import { AUDIENCE,TOKEN } from '../src/tesla-client';
 import {finish,point} from '../src/routing';
-import {issue} from '../src/tickets';
+import {issue,issueCourseCredentials} from '../src/tickets';
 const oauth=()=>config({TESLA_CLIENT_ID:'mock-client',TESLA_CLIENT_SECRET:'mock-secret',TESLA_REDIRECT_URI:'https://flowad.test/api/tesla/callback',FRONTEND_URL:'https://flowad.test/'});
 const token={access_token:'mock-access',refresh_token:'mock-refresh',expires_in:3600,scope:'openid offline_access vehicle_device_data vehicle_location vehicle_cmds'};
 async function login(){const a=await authenticated({tokens:undefined},oauth());const r=await a.post('authorize?location=true&commands=true&returnTo=check');const d=await r.json() as {url:string};return{...a,state:new URL(d.url).searchParams.get('state')!,url:d.url};}
@@ -29,16 +29,43 @@ describe('Tesla OAuth and Fleet mock-only',()=>{
     const started=Date.now(), clock=vi.spyOn(Date,'now').mockReturnValue(started+24*60*60*1000);
     try{
       const headers={Cookie:sessionCookie.split(';')[0]};
-      const status=await call('/api/tesla/status',undefined,{headers,env:a.env});
-      const data=await status.json();expect(data).toMatchObject({connection:'CONNECTED',oauthStatus:'OAUTH_CONNECTED'});
-      expect(status.headers.get('Set-Cookie')).toContain('Max-Age=2592000');
       const refreshed=external((url,init)=>{
         if(url===TOKEN){expect(new URLSearchParams(String(init?.body)).get('refresh_token')).toBe('mock-refresh');return json({...token,access_token:'mock-renewed',refresh_token:'mock-rotated'});}
         expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer mock-renewed');return json({response:[]});
       });
-      expect((await call('/api/tesla/vehicles',{}, {headers:{...headers,'X-CSRF-Token':(data as {csrf:string}).csrf},env:a.env})).status).toBe(200);
+      const status=await call('/api/tesla/status',undefined,{headers,env:a.env});
+      const data=await status.json();expect(data).toMatchObject({connection:'CONNECTED',oauthStatus:'OAUTH_CONNECTED',locationGranted:true,commandsGranted:true});
+      expect(status.headers.get('Set-Cookie')).toContain('Max-Age=2592000');
+      expect(refreshed).toHaveBeenCalledOnce();
+      const postHeaders={...headers,'X-CSRF-Token':(data as {csrf:string}).csrf};
+      const reused=await call('/api/tesla/authorize?location=true&commands=true',{}, {headers:postHeaders,env:a.env});
+      expect(await reused.json()).toEqual({url:'https://flowad.test/',reused:true});
+      expect(reused.headers.get('Set-Cookie')).not.toContain('__Host-flowad-oauth');
+      expect(refreshed).toHaveBeenCalledOnce();
+      expect((await call('/api/tesla/vehicles',{}, {headers:postHeaders,env:a.env})).status).toBe(200);
       expect(refreshed).toHaveBeenCalledTimes(2);
     }finally{clock.mockRestore();}
+  });
+  it('asks Tesla only about missing grants without forcing login for a signed-in Tesla account',async()=>{
+    const a=await authenticated({locationGranted:true,commands:false},oauth());
+    const upstream=external(()=>{throw Error('unexpected upstream call');});
+    const result=await a.post('authorize?commands=true');
+    const url=new URL((await result.json() as {url:string}).url);
+    expect(url.origin).toBe('https://auth.tesla.com');
+    expect(url.searchParams.get('prompt_missing_scopes')).toBe('true');
+    expect(url.searchParams.has('prompt')).toBe(false);
+    expect(url.searchParams.get('scope')?.split(' ')).toEqual(expect.arrayContaining(['vehicle_location','vehicle_cmds']));
+    expect(upstream).not.toHaveBeenCalled();
+  });
+  it('uses the grants reported by a refreshed token and falls back to login if Tesla revokes it',async()=>{
+    const a=await authenticated({locationGranted:false,commands:true,tokens:{access:'expired',refresh:'old-refresh',expires:now()-1}},oauth());
+    const refreshed=external(()=>json({...token,scope:'openid offline_access vehicle_device_data vehicle_location'}));
+    const status=await call('/api/tesla/status',undefined,{headers:a.headers,env:a.env});
+    const data=await status.json();expect(data).toMatchObject({connection:'CONNECTED',locationGranted:true});expect(data).not.toHaveProperty('commandsGranted');
+    expect(refreshed).toHaveBeenCalledOnce();
+    const b=await authenticated({tokens:{access:'expired',refresh:'revoked-refresh',expires:now()-1}},oauth());
+    external(()=>json({error:'login_required'},401));
+    expect(await(await call('/api/tesla/status',undefined,{headers:b.headers,env:b.env})).json()).toMatchObject({connection:'NOT_CONNECTED'});
   });
   it('rejects state in another browser, expires state, and cannot replay a denied authorization',async()=>{
     const a=await login(),other=await authenticated({tokens:undefined},a.env);
@@ -47,6 +74,27 @@ describe('Tesla OAuth and Fleet mock-only',()=>{
     expect((await call('/api/tesla/callback?state='+a.state+'&code=x',undefined,{headers:a.headers,env:a.env})).status).toBe(400);
     const b=await login();expect((await call('/api/tesla/callback?state='+b.state+'&error=access_denied',undefined,{headers:b.headers,env:b.env})).status).toBe(400);
     expect((await call('/api/tesla/callback?state='+b.state+'&code=x',undefined,{headers:b.headers,env:b.env})).status).toBe(400);
+  });
+  it('restores signed course context once after OAuth without a vehicle request',async()=>{
+    const a=await authenticated({tokens:undefined},oauth());
+    const points=[point(0,'ORIGIN','공개 출발',37,127),point(1,'DESTINATION','공개 경유',37.1,127.1)];
+    const route=finish(points,{legs:[],status:'ESTIMATED_NOT_ROAD_ROUTED',provider:'TEST',geometryStatus:'NOT_AVAILABLE'},0,'UNAVAILABLE',[]);
+    const {selectionToken}=await issueCourseCredentials('dyn-resume',route,a.env.NAVIGATION_TICKET_SECRET);
+    const work={selectionToken,name:'공개 코스',intent:'transfer',km:15,minutes:45};
+    const start=await a.post('authorize?commands=true',{work});expect(start.status).toBe(200);
+    const state=new URL((await start.json() as {url:string}).url).searchParams.get('state')!;
+    expect(await(await a.post('resume')).json()).toMatchObject({error:'NOT_CONNECTED'});
+    const upstream=external(url=>{expect(url).toBe(TOKEN);return json(token);});
+    const callback=await call('/api/tesla/callback?state='+state+'&code=x',undefined,{headers:a.headers,env:a.env});
+    expect(callback.status).toBe(303);
+    const id=callback.headers.getSetCookie().find(value=>value.startsWith('__Host-flowad='))!.split(';')[0];
+    const status=await call('/api/tesla/status',undefined,{headers:{Cookie:id},env:a.env});
+    const d=await status.json() as {csrf:string;workReady:boolean};
+    expect(d.workReady).toBe(true);
+    const resume=()=>call('/api/tesla/resume',undefined,{method:'POST',headers:{Cookie:id,'X-CSRF-Token':d.csrf},env:a.env});
+    expect(await(await resume()).json()).toMatchObject({...work,courseId:'dyn-resume',points});
+    expect((await resume()).status).toBe(204);
+    expect(upstream).toHaveBeenCalledOnce();
   });
   it('keeps OAuth bound to its initiating browser when the general cookie changes',async()=>{
     const a=await authenticated({tokens:undefined},oauth());
@@ -93,6 +141,21 @@ describe('Tesla OAuth and Fleet mock-only',()=>{
     const list=await a.post('vehicles');const cars=await list.json() as {id:string;name:string}[];expect(JSON.stringify(cars)).not.toContain('private-vin');expect(list.headers.get('X-Flowad-Status')).toBe('VEHICLE_LIST_SUCCESS');
     expect((await a.post('select',{id:cars[0].id})).status).toBe(204);const r=await a.post('reading');expect(await r.json()).toMatchObject({status:'CACHED',batteryPercent:70,estimatedRangeKm:160.9,stale:false,latitude:null});expect(fn.mock.calls.at(-1)?.[0]).toContain('/private-vin/vehicle_data_cached');
     expect(await(await a.post('select',{id:'toString'})).json()).toEqual({error:'INVALID_VEHICLE'});
+  });
+  it('uses a Tesla display name or the VIN model and exposes only the selected label in status',async()=>{
+    const a=await authenticated();
+    const synthetic=Array.from({length:3},(_,i)=>`7SAYGDEE0PF00000${i}`);
+    const api=external(()=>json({response:[
+      {vin:synthetic[0],display_name:'  주말차  '},{vin:synthetic[1],display_name:' '},{vin:synthetic[2],display_name:null}
+    ]}));
+    const response=await a.post('vehicles'),vehicles=await response.json() as {id:string;name:string}[];
+    expect(vehicles.map(v=>v.name)).toEqual(['주말차','Model Y','Model Y']);
+    expect(JSON.stringify(vehicles)).not.toContain(synthetic[1]);
+    expect((await a.post('select',{id:vehicles[1].id})).status).toBe(204);
+    const status=await call('/api/tesla/status',undefined,{headers:a.headers,env:a.env});
+    const data=await status.json();expect(data).toMatchObject({selectedVehicle:true,vehicleName:'Model Y',vehicleNameCached:true,vehicleCount:3});
+    expect(JSON.stringify(data)).not.toContain(synthetic[1]);
+    expect(api).toHaveBeenCalledOnce();
   });
   it('serializes single-use token rotation, persists new refresh and does not reuse an uncertain refresh',async()=>{
     const a=await authenticated({tokens:{access:'expired',refresh:'single-use',expires:now()-1}},oauth());let refreshes=0;

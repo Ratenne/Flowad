@@ -9,10 +9,15 @@ import { destination } from './routing';
 import {selectedRequest,vehicleConditions,prepareSelected,verifySelection} from './selected-route';
 import {commandAcceptance,confirmsNewDestination,destinationBeforeSend,gpsNavigationCommand,multiCapabilities,multiNavigationOutcome,observeActiveDestination} from './tesla-navigation';
 import {mountTeslaMulti} from './tesla-multi';
+import {resolveSelection} from './tickets';
 
 const response=z.object({response:z.unknown()});
 function payload(raw:unknown){const parsed=response.safeParse(raw);if(!parsed.success)throw new Failure('INVALID_RESPONSE');return parsed.data.response;}
 const vehicle=z.object({vin:z.string().min(1),display_name:z.string().nullable().optional(),state:z.string().optional()});
+const teslaModels:Record<string,string>={S:'Model S','3':'Model 3',X:'Model X',Y:'Model Y',C:'Cybertruck',R:'Roadster'};
+function vehicleName(v:z.infer<typeof vehicle>){
+  return v.display_name?.trim().slice(0,120)||(/^[A-HJ-NPR-Z0-9]{17}$/i.test(v.vin)?teslaModels[v.vin[3].toUpperCase()]:undefined)||'Tesla';
+}
 const info=z.object({state:z.string().optional(),granular_access:z.object({hide_private:z.boolean().optional()}).optional()});
 const charge=z.object({charge_state:z.object({battery_level:z.number().int().nullable().optional(),est_battery_range:z.number().nullable().optional(),timestamp:z.number().nullable().optional()}).nullable().optional()});
 const location=z.object({drive_state:coordinate.extend({timestamp:z.number().nullable().optional()})});
@@ -41,13 +46,28 @@ function outcome(p: Plan){
 }
 async function body<T extends z.ZodType>(c: Context,schema:T):Promise<z.infer<T>> {let raw:unknown;try{raw=await c.req.json();}catch{throw new Failure('INVALID_REQUEST');}const r=schema.safeParse(raw);if(!r.success)throw new Failure('INVALID_REQUEST');return r.data;}
 function callbackUri(e: Env){if(!configured(e))throw new Failure('NOT_CONFIGURED',503);let u:URL;try{u=new URL(e.TESLA_REDIRECT_URI!);}catch{throw new Failure('NOT_CONFIGURED',503);}if(u.protocol!=='https:'||u.username||u.password||u.search||u.hash||u.pathname!==`${e.API_PREFIX??''}/api/tesla/callback`)throw new Failure('NOT_CONFIGURED',503);return u.href;}
+const workInput=z.object({selectionToken:z.string().min(1).max(65536),name:z.string().min(1).max(300),intent:z.enum(['details','transfer']),km:z.number().nonnegative().max(5000),minutes:z.number().nonnegative().max(1440)}).strict();
+async function refreshConnection(c:Context,l:Lease){
+  if(!l.data.tokens||!configured(c.env))return;
+  try{await new TeslaClient(c.env,l).access();}
+  catch(error){if(!(error instanceof Failure)||error.code!=='REAUTH_REQUIRED')throw error;}
+}
 export const tesla=new Hono<Bindings>();
 tesla.get('/status',async c=>{
   let id=getCookie(c,cookie),lease:Lease;
   try{if(!id)throw new Failure('NOT_CONNECTED');lease=await new Sessions(c.env).open(id);}
   catch(e){if(!(e instanceof Failure)||!['NOT_CONNECTED','REAUTH_REQUIRED'].includes(e.code))throw e;id=await new Sessions(c.env).create();lease=await new Sessions(c.env).open(id);}
-  const s=lease.data;restoreVehicle(s);await lease.save(true);if(secure(c))setSession(c,id!,s);
-  return c.json({connection:s.tokens?'CONNECTED':'NOT_CONNECTED',oauthStatus:s.tokens?'OAUTH_CONNECTED':'NOT_CONNECTED',locationReady:secure(c)&&!!(s.tokens&&s.locationGranted&&s.selected&&s.vehicles[s.selected]),navigation:configured(c.env)?'SINGLE_DESTINATION':'NOT_CONFIGURED',csrf:s.csrf,secure:secure(c),...(multiCapabilities(c.env).featureEnabled?{multiNavigation:multiCapabilities(c.env)}:{}),message:'단일 목적지 GPS 전송 후 차량 화면에서 경로 안내를 확인하세요.'});
+  const s=lease.data;
+  try{
+    if(secure(c))await refreshConnection(c,lease);
+    restoreVehicle(s);
+  }finally{await lease.save(true);}
+  if(secure(c))setSession(c,id!,s);
+  const selectedVehicle=s.tokens&&s.selected&&Object.hasOwn(s.vehicles,s.selected)?s.selected:undefined;
+  return c.json({connection:s.tokens?'CONNECTED':'NOT_CONNECTED',oauthStatus:s.tokens?'OAUTH_CONNECTED':'NOT_CONNECTED',
+    ...(selectedVehicle?{selectedVehicle:true,vehicleCount:Object.keys(s.vehicles).length,vehicleName:s.vehicleNames?.[selectedVehicle]??vehicleName({vin:s.vehicles[selectedVehicle]}),vehicleNameCached:!!s.vehicleNames?.[selectedVehicle]}:{}),
+    ...(s.tokens&&s.locationGranted?{locationGranted:true}:{}),...(s.tokens&&s.commands?{commandsGranted:true}:{}),...(s.tokens&&s.work?.ready?{workReady:true}:{}),
+    locationReady:secure(c)&&!!(s.locationGranted&&selectedVehicle),navigation:configured(c.env)?'SINGLE_DESTINATION':'NOT_CONFIGURED',csrf:s.csrf,secure:secure(c),...(multiCapabilities(c.env).featureEnabled?{multiNavigation:multiCapabilities(c.env)}:{}),message:'단일 목적지 GPS 전송 후 차량 화면에서 경로 안내를 확인하세요.'});
 });
 // Every authenticated operation is serialized and saved, including error transitions.
 tesla.use('*',async(c,next)=>{
@@ -66,21 +86,39 @@ tesla.use('*',async(c,next)=>{
 function lease(c:Context){return c.get('lease' as never) as Lease;}
 mountTeslaMulti(tesla,{lease,selected,outcome});
 tesla.post('/authorize',async c=>{
-  const l=lease(c),s=l.data,uri=callbackUri(c.env),state=nonce();
+  const l=lease(c),s=l.data,uri=callbackUri(c.env);
+  const target=c.req.query('returnTo')==='check'?'tesla-check.html':'';
   // Host-only cookies cannot follow a login from a preview host to production.
   if(new URL(c.req.url).origin!==new URL(uri).origin){
-    const target=new URL(c.req.query('returnTo')==='check'?'tesla-check.html':'./',c.env.FRONTEND_URL);
-    return c.json({url:target.href});
+    return c.json({url:new URL(target,c.env.FRONTEND_URL).href});
   }
-  // Don't discard unresolved commands by beginning another login flow.
-  if(pending(s))throw new Failure('DUPLICATE_OR_UNCONFIRMED_COMMAND');
   const bool=(name:string)=>{const v=c.req.query(name);if(v!==undefined&&v!=='true'&&v!=='false')throw new Failure('INVALID_REQUEST');return v==='true';};
-  s.requestedLocation=bool('location');s.requestedCommands=bool('commands');s.commands=false;s.state=await hash(state);s.returnTo=c.req.query('returnTo')==='check'?'tesla-check.html':'';
+  const wantsLocation=bool('location'),wantsCommands=bool('commands');
+  const work=c.req.header('Content-Type')?.toLowerCase().startsWith('application/json')
+    ?(await body(c,z.object({work:workInput.optional()}).strict())).work:undefined;
+  let pendingWork:Session['work'];
+  if(work){
+    const signed=await resolveSelection(work.selectionToken,c.env.NAVIGATION_TICKET_SECRET);
+    pendingWork={...work,expiresAt:Math.min(signed.expiresAt,now()+300),ready:false};
+  }
+  await refreshConnection(c,l);
+  if(s.tokens&&(!wantsLocation||s.locationGranted)&&(!wantsCommands||s.commands)){
+    if(pendingWork)s.work={...pendingWork,ready:true};
+    setSession(c,getCookie(c,cookie)!,s);
+    return c.json({url:new URL(target,c.env.FRONTEND_URL).href,reused:true});
+  }
+  // Don't discard unresolved commands by beginning another OAuth flow.
+  if(pending(s))throw new Failure('DUPLICATE_OR_UNCONFIRMED_COMMAND');
+  const state=nonce();
+  s.requestedLocation=wantsLocation||!!(s.tokens&&s.locationGranted);
+  s.requestedCommands=wantsCommands||!!(s.tokens&&s.commands);
+  s.state=await hash(state);s.returnTo=target;
+  s.work=pendingWork;
   await l.state(state);await l.save();
   // Keep the initiating browser binding even if a concurrent status response
   // replaces the general session cookie while the user is on Tesla's site.
   setCookie(c,oauthCookie,getCookie(c,cookie)!,{secure:true,httpOnly:true,sameSite:'Lax',path:'/',maxAge:300});
-  const q=new URLSearchParams({prompt:'login',response_type:'code',client_id:c.env.TESLA_CLIENT_ID!,redirect_uri:uri,scope:'openid offline_access vehicle_device_data'+(s.requestedLocation?' vehicle_location':'')+(s.requestedCommands?' vehicle_cmds':''),state,prompt_missing_scopes:'true',require_requested_scopes:String(s.requestedCommands||s.requestedLocation)});
+  const q=new URLSearchParams({response_type:'code',client_id:c.env.TESLA_CLIENT_ID!,redirect_uri:uri,scope:'openid offline_access vehicle_device_data'+(s.requestedLocation?' vehicle_location':'')+(s.requestedCommands?' vehicle_cmds':''),state,prompt_missing_scopes:'true',require_requested_scopes:String(s.requestedCommands||s.requestedLocation)});
   return c.json({url:`https://auth.tesla.com/oauth2/v3/authorize?${q}`});
 });
 tesla.get('/callback',async c=>{
@@ -91,13 +129,24 @@ tesla.get('/callback',async c=>{
   deleteCookie(c,oauthCookie,{path:'/',secure:true});
   const code=c.req.query('code');if(c.req.query('error')||!code||code.length>4096)throw new Failure('AUTHORIZATION_DENIED');
   const data=await new TeslaClient(c.env,l).token({grant_type:'authorization_code',client_id:c.env.TESLA_CLIENT_ID!,client_secret:c.env.TESLA_CLIENT_SECRET!,redirect_uri:uri,audience:AUDIENCE,code});
-  const t=acceptTokens(s,data);s.commands=!!s.requestedCommands&&hasScope(t,'vehicle_cmds');s.locationGranted=!!s.requestedLocation&&hasScope(t,'vehicle_location');
-  delete s.requestedCommands;delete s.requestedLocation;s.vehicles={};delete s.selected;delete s.plan;delete s.activeDestination;s.csrf=nonce();
+  const t=acceptTokens(s,data);
+  s.commands=t.scope===undefined?!!s.requestedCommands:hasScope(t,'vehicle_cmds');
+  s.locationGranted=t.scope===undefined?!!s.requestedLocation:hasScope(t,'vehicle_location');
+  if(s.work)s.work.ready=true;
+  delete s.requestedCommands;delete s.requestedLocation;s.vehicles={};delete s.vehicleNames;delete s.selected;delete s.plan;delete s.activeDestination;s.csrf=nonce();
   const target=s.returnTo??'';delete s.returnTo;
   // Rotate browser identifier after authentication. New and old records are never
   // both authorized in a completed response; failures invalidate the old session.
   await l.remove();const id=await new Sessions(c.env).create(s);setSession(c,id,s);
   return c.redirect(new URL(target,c.env.FRONTEND_URL).href,303);
+});
+tesla.post('/resume',async c=>{
+  const s=lease(c).data,work=s.work;
+  if(!s.tokens)throw new Failure('NOT_CONNECTED');
+  if(!work?.ready||work.expiresAt<=now())return c.body(null,204);
+  delete s.work;
+  const signed=await resolveSelection(work.selectionToken,c.env.NAVIGATION_TICKET_SECRET);
+  return c.json({selectionToken:work.selectionToken,name:work.name,intent:work.intent,km:work.km,minutes:work.minutes,courseId:signed.courseId,points:signed.route.points});
 });
 tesla.post('/disconnect',async c=>{await lease(c).remove();deleteCookie(c,cookie,{path:'/',secure:true});deleteCookie(c,oauthCookie,{path:'/',secure:true});return c.body(null,204);});
 async function loadVehicles(c:Context){
@@ -107,8 +156,8 @@ async function loadVehicles(c:Context){
   const parsed=z.array(vehicle).safeParse(payload(raw));if(!parsed.success)throw new Failure('INVALID_RESPONSE');
   const previous=s.vehicles;
   s.lastVehicle=previous[s.selected??'']??s.lastVehicle;
-  s.vehicles={};delete s.selected;
-  const list=parsed.data.map(v=>{const id=Object.keys(previous).find(id=>previous[id]===v.vin)??nonce();s.vehicles[id]=v.vin;return{id,name:v.display_name||'Tesla',state:v.state??'unknown'};});
+  s.vehicles={};const names:Record<string,string>={};s.vehicleNames=names;delete s.selected;
+  const list=parsed.data.map(v=>{const id=Object.keys(previous).find(id=>previous[id]===v.vin)??nonce();s.vehicles[id]=v.vin;names[id]=vehicleName(v);return{id,name:names[id],state:v.state??'unknown'};});
   restoreVehicle(s);
   return list;
 }

@@ -21,7 +21,7 @@ let geometryRequest=null,sketchKey=null;
 const locationService=createLocationService({
  geolocation:navigator.geolocation, secure:window.isSecureContext
 });
-const locationEnvironment=detectLocationEnvironment({userAgent:navigator.userAgent,nativeLocation:window.FlowadLocation,nativeNavigation:window.FlowadNative});
+const locationEnvironment=detectLocationEnvironment({userAgent:navigator.userAgent,nativeLocation:window.FlowadLocation,nativeNavigation:window.FlowadNative??window.FlowadVehicle});
 const nativeLocationService=createNativeLocationService(window.FlowadLocation);
 state.integration=locationEnvironment.provider==='tesla'?'tesla':locationEnvironment.provider==='native'?'pleos':'none';
 try{const choice=localStorage.getItem('flowad-integration');if(integrations.includes(choice))state.integration=choice;}catch{}
@@ -56,7 +56,9 @@ let teslaBatteryReading=null;
 let recommendations=[],sceneAPI=null,toastTimer,detailId=null,weatherRequest=0,weatherAbort=null, recommendationRequest=0, recommendationAbort=null;
 const safeText=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const timeText=m=>`${Math.floor(m/60)}시간${m%60?' '+m%60+'분':''}`;
-const effectiveRoutes=()=>[...new Map([...bookmarks.values(),...routes].map(r=>[r.id,r])).values()];
+const savedRoutes=()=>[...bookmarks.values()].map(r=>state.savedRoute?.id===r.id?state.savedRoute:r);
+const effectiveRoutes=()=>[...new Map([...savedRoutes(),...routes].map(r=>[r.id,r])).values()];
+const routeForDetail=id=>state.tab==='saved'?savedRoutes().find(r=>r.id===id):effectiveRoutes().find(r=>r.id===id);
 const courseMinutes=r=>r.apiMinutes ?? (r.minutes-($('#walking').checked?0:r.walk));
 const weatherName=w=>({sunny:'맑음',cloudy:'흐림',rainy:'비'}[w]||'흐림');
 function setWeatherIcon(weather){
@@ -92,9 +94,9 @@ function calculate(){const limit=+$('#duration').value;let excluded=0;
 if(!state.location){recommendations=[];return {excluded,candidates:[]}}
 const candidates=effectiveRoutes().filter(r=>{if(courseMinutes(r)>limit)return false;const w=weatherFor(r);if(w.severe||state.originSevere||(w.wind>=10&&r.exposure>=.7)||(w.weather==='rainy'&&r.altitude>.6)){excluded++;return false}return true}).map(r=>({...r,score:scoreRoute(r)})).sort((a,b)=>b.score-a.score||a.km-b.km);
 const selected=[];const remaining=[...candidates];while(remaining.length&&selected.length<3){remaining.sort((a,b)=>(b.score-(selected.some(x=>x.mood===b.mood)?7:0))-(a.score-(selected.some(x=>x.mood===a.mood)?7:0)));selected.push(remaining.shift())}recommendations=selected;return {excluded,candidates}}
-function activeCourse(){return recommendations.find(r=>r.id===state.selected)||effectiveRoutes().find(r=>r.id===state.selected)}
+function activeCourse(){return routeForDetail(state.selected)}
 function canPreview(){return !activeCourse()?.savedTemplate&&(recommendations.some(r=>r.id===state.selected)||state.tab==='saved'&&saved.has(state.selected))}
-function render(){for(const id of compareIds)if(!recommendations.some(r=>r.id===id))compareIds.delete(id);$('#compareRoutes').hidden=recommendations.length<2;$('#compareRoutes').disabled=compareIds.size<2;$('#refreshRecommendations').hidden=!state.location||!recommendations.length;const list=state.tab==='saved'?effectiveRoutes().filter(r=>saved.has(r.id)):recommendations;
+function render(){for(const id of compareIds)if(!recommendations.some(r=>r.id===id))compareIds.delete(id);$('#compareRoutes').hidden=state.tab==='saved'||recommendations.length<2;$('#compareRoutes').disabled=compareIds.size<2;$('#refreshRecommendations').hidden=!state.location||(!recommendations.length&&!state.savedRoute);const list=state.tab==='saved'?savedRoutes():recommendations;
 $('#routeCards').innerHTML=list.map(route=>{
   const selected=state.selected===route.id;
   const duration=route.savedTemplate?'현재 위치로 재계산 필요':timeText(courseMinutes(route));
@@ -107,7 +109,7 @@ $('#routeCards').innerHTML=list.map(route=>{
         <span class="route-metric-status">${route.route?.status==='ROAD_ROUTED'?'도로 연결 확인':'거리·시간 추정'}</span>
       </div>
       ${icon('check','selected-check')}
-    </button><label><input type="checkbox" data-compare="${route.id}" ${compareIds.has(route.id)?'checked':''}> 비교</label>
+    </button><div class="route-card-actions">${route.savedTemplate?'':`<button type="button" class="button-secondary" data-card-detail="${route.id}">상세 보기</button>${state.integration!=='none'?`<button type="button" class="button-secondary" data-card-transfer="${route.id}">차량 연결</button>`:''}`}${state.tab==='all'?`<label><input type="checkbox" data-compare="${route.id}" ${compareIds.has(route.id)?'checked':''}> 비교</label>`:''}</div>
   </article>`;
 }).join('');
 document.body.classList.toggle('has-courses',!!list.length);$('#routeCards').hidden=!list.length;$('#locationEmpty').hidden=!!state.location||state.tab==='saved';$('#emptyState').hidden=state.tab!=='saved'||!!list.length;$('#noMatch').hidden=state.tab!=='all'||!state.location||!!list.length;
@@ -157,8 +159,8 @@ function syncSelection(updateScene=true){
  $('#driveKm').textContent=r.km+'km';
  $('#driveStop').textContent=r.route?.points?.find(p=>['SCENIC_WAYPOINT','DESTINATION'].includes(p.type))?.name||'경유지';
 }
-function selectRoute(id){const selected=effectiveRoutes().find(r=>r.id===id);if(!selected)return;if(selected.savedTemplate){if(!state.location){toast('먼저 출발 위치를 선택해 주세요.');return;}state.savedPoiIds=selected.waypoints.map(p=>p.id).filter(Boolean);updateResults();return;}state.selected=id;syncSelection();syncFooter()}
-async function updateResults(){
+function selectRoute(id){const selected=routeForDetail(id);if(!selected)return;state.selected=id;syncSelection();syncFooter();}
+async function updateResults({savedCourse,force=false}={}){
  if(state.locating)return;
  if($('#settingsDialog').open){state.settingsDirty=true;return;}
  if(Date.now()<(state.recommendationRetryAt??0)){$('#resultStatus').textContent=recommendationRateMessage();return;}
@@ -166,36 +168,69 @@ async function updateResults(){
  if(!state.location){recommendations=[];render();return;}
  const toWeather=w=>({condition:w.weather,temperatureC:w.temp,windMps:w.wind,severe:!!w.severe,source:state.weatherSource==='live'?(w.scope==='origin'?'Open-Meteo origin forecast':'Open-Meteo forecast'):state.weatherSource==='manual'?'user input':'example',observedAt:w.time?new Date(w.time).toISOString():null});
  const courseWeather=Object.fromEntries(effectiveRoutes().map(r=>[r.id,toWeather(weatherFor(r))]));
- const body={requestId:crypto.randomUUID(),originSource:state.location.kind,roundTrip:$('#tripMode').value!=='oneway',poiIds:state.savedPoiIds,latitude:state.location.lat,longitude:state.location.lng,availableMinutes:+$('#duration').value,scenery:state.mood,vehicleType:state.vehicle,batteryPercent:state.vehicle==='ev'?+$('#battery').value:null,estimatedRangeKm:state.vehicle==='ev'?+$('#range').value:null,weather:toWeather({weather:state.weather,temp:state.temp,wind:state.wind,severe:state.originSevere}),courseWeather,originSevere:!!state.originSevere,walking:$('#walking').checked,departure:$('#departure').value};
+ const poiIds=savedCourse?.waypoints.map(p=>p.id).filter(Boolean);
+ const body={requestId:crypto.randomUUID(),originSource:state.location.kind,roundTrip:savedCourse?.roundTrip??($('#tripMode').value!=='oneway'),poiIds,latitude:state.location.lat,longitude:state.location.lng,availableMinutes:+$('#duration').value,scenery:state.mood,vehicleType:state.vehicle,batteryPercent:state.vehicle==='ev'?+$('#battery').value:null,estimatedRangeKm:state.vehicle==='ev'?+$('#range').value:null,weather:toWeather({weather:state.weather,temp:state.temp,wind:state.wind,severe:state.originSevere}),courseWeather,originSevere:!!state.originSevere,walking:$('#walking').checked,departure:$('#departure').value};
  const requestKey=JSON.stringify({...body,requestId:undefined});
  if(state.recommendationLoading&&state.pendingRecommendationKey===requestKey)return;
- const token=++recommendationRequest;recommendationAbort?.abort();state.tab='all';
+ if(!savedCourse&&!force&&!state.recommendationLoading&&state.lastRecommendationKey===requestKey)return;
+ const token=++recommendationRequest;recommendationAbort?.abort();
  const controller=new AbortController();recommendationAbort=controller;const timer=setTimeout(()=>controller.abort(),120000);
  state.recommendationLoading=true;state.pendingRecommendationKey=requestKey;
  $('#routeCards').ariaBusy='true';$('#refreshRecommendations').disabled=true;$('#noMatch').hidden=true;
- $('#resultStatus').textContent=recommendations.length?'새 코스를 찾고 있어요. 지금 코스도 계속 살펴볼 수 있어요.':'주변 풍경을 골라 코스를 만들고 있어요…';
+ if(!savedCourse&&state.tab==='all')$('#resultStatus').textContent=recommendations.length?'새 코스를 찾고 있어요. 지금 코스도 계속 살펴볼 수 있어요.':'주변 풍경을 골라 코스를 만들고 있어요…';
  try{
   const response=await fetch('./api/recommendations',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal});
   if(token!==recommendationRequest)return;
   if(!response.ok){let error={};try{error=await response.json();}catch{}if(token!==recommendationRequest)return;if(error.error==='ROAD_PROVIDER_RATE_LIMIT')state.recommendationRetryAt=Date.now()+Math.max(1,Number(response.headers?.get?.('Retry-After'))||30)*1000;throw Error(error.error||'SERVICE_UNAVAILABLE');}
   const data=await response.json();if(token!==recommendationRequest)return;
   const next=data.courses.map(courseFromApi),previous=state.selected;
+  if(savedCourse){
+   const match=next.find(r=>r.waypoints.length===poiIds.length&&r.waypoints.every((p,i)=>p.id===poiIds[i]));
+   if(!match)return {status:data.status,changed:next.length>0};
+   return {course:match};
+  }
+  state.lastRecommendationKey=requestKey;
   recommendations=next;routes=next;
-  if(next.length)state.selected=next.some(r=>r.id===previous)?previous:next[0].id;else if(state.drivingPreview)setDrivingPreview(false);
-  render();$('#resultStatus').textContent=next.length?'추천 '+next.length+'개 · '+(next[0].route?.status==='ROAD_ROUTED'?'도로 연결 확인 · 시간은 예상이에요.':'거리와 시간은 추정이에요. 코스를 골라 도로를 확인할 수 있어요.'):(data.status==='WEATHER_UNSAFE'?'날씨가 좋지 않아 코스 추천을 쉬고 있어요.':'조건에 맞는 코스를 찾지 못했어요. 출발지나 여정 시간을 바꿔 보세요.');
+  if(state.tab==='all'&&next.length)state.selected=next.some(r=>r.id===previous)?previous:next[0].id;else if(!next.length&&state.drivingPreview)setDrivingPreview(false);
+  render();if(state.tab==='all')$('#resultStatus').textContent=next.length?'추천 '+next.length+'개 · '+(next[0].route?.status==='ROAD_ROUTED'?'도로 연결 확인 · 시간은 예상이에요.':'거리와 시간은 추정이에요. 코스를 골라 도로를 확인할 수 있어요.'):(data.status==='WEATHER_UNSAFE'?'날씨가 좋지 않아 코스 추천을 쉬고 있어요.':'조건에 맞는 코스를 찾지 못했어요. 출발지나 여정 시간을 바꿔 보세요.');
   syncSelection();if(!state.courseForecastLoaded&&next.length&&state.weatherSource==='live'){state.courseForecastLoaded=true;loadWeather();}
  }catch(error){
   if(token!==recommendationRequest)return;
+  if(savedCourse)return {error:error.message};
   console.warn(JSON.stringify({event:'recommendation_failed',code:/^[A-Z_]+$/.test(error.message)?error.message:'SERVICE_UNAVAILABLE'}));
   render();$('#noMatch').hidden=true;
   $('#resultStatus').textContent=error.message==='ROAD_PROVIDER_RATE_LIMIT'?recommendationRateMessage():error.message==='RECOMMENDATION_BUSY'?'코스를 찾는 요청이 많아요. 잠시 후 다시 시도해 주세요.':recommendations.length?'새 코스를 불러오지 못했어요. 기존 코스는 유지했어요. 잠시 후 다시 찾아보세요.':'코스를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.';
  }finally{clearTimeout(timer);if(token===recommendationRequest){state.recommendationLoading=false;state.pendingRecommendationKey=null;$('#routeCards').ariaBusy='false';$('#refreshRecommendations').disabled=false;}}
 }
+function refreshRecommendations(){
+ if(!state.location||state.locating)return;
+ setTab('all');return updateResults({force:true});
+}
+function openSavedCourse(course){
+ selectRoute(course.id);renderDetail(course.id);openDialog($('#detailDialog'));
+ const output=$('#savedRouteStatus');
+ if(!output)return;
+ if(!state.location){showDeparturePicker(course.id);return;}
+ recalculateSavedCourse(course,output);
+}
+async function recalculateSavedCourse(course,output){
+ if(!course)return;
+ const origin=state.location;
+ if(!origin){showDeparturePicker(course.id);return;}
+ output.textContent='저장한 명소를 현재 출발지에서 다시 연결하고 있어요…';
+ const result=await updateResults({savedCourse:course});
+ if(!output.isConnected||state.location!==origin)return;
+ if(!result?.course){
+  output.textContent=result?.changed?'저장한 방문 순서를 유지할 수 없어요. 다른 출발지나 여정 시간을 선택해 보세요.':result?.error?'경로를 불러오지 못했어요. 잠시 후 다시 계산해 주세요.':result?.status==='WEATHER_UNSAFE'?'현재 날씨에는 이 코스를 추천하기 어려워요.':'현재 조건에서 저장한 명소를 모두 연결하지 못했어요. 출발지나 여정 시간을 바꿔 보세요.';
+  return;
+ }
+ state.savedRoute={...result.course,id:course.id};render();renderDetail(course.id);
+}
 function recommendationRateMessage(){return '도로 정보를 불러오는 중 문제가 발생했어요. '+Math.max(1,Math.ceil(((state.recommendationRetryAt??Date.now())-Date.now())/1000))+'초 뒤 다시 시도해 주세요.';}
 function applyRecommendationSettings(){
  $('#settingsDialog').close();
  if(state.locating){toast('위치를 확인하고 있어요. 측정 후 추천을 진행합니다.');return;}
- if(!state.location){renderCities();openDialog($('#locationDialog'));return;}
+ if(!state.location){showDeparturePicker();return;}
  const dirty=state.settingsDirty;state.settingsDirty=false;
  if(dirty||!recommendations.length&&!state.recommendationLoading)return updateResults();
 }
@@ -218,11 +253,11 @@ function exitComparison(commit=false){
 $('#compareRoutes').addEventListener('click',()=>{if(compareIds.size<2)return;state.beforeCompareSelection=state.selected;state.compareMode=true;document.body.classList.add('comparing');$('#visualComparison').hidden=false;renderComparison();syncSelection();});
 $('#comparisonTabs').addEventListener('click',e=>{const b=e.target.closest('[data-compare-preview]');if(!b)return;state.selected=b.dataset.comparePreview;renderComparison();syncSelection();});
 $('#leaveComparison').addEventListener('click',()=>exitComparison());
-$('#chooseComparedCourse').addEventListener('click',()=>{exitComparison(true);render();toast('이 코스로 골랐어요. 상세 보기에서 경유지와 차량 연결을 확인하세요.');});
-$('#refreshRecommendations').addEventListener('click',()=>{if(state.location&&!state.locating)updateResults();});
+$('#chooseComparedCourse').addEventListener('click',()=>{exitComparison(true);render();showDetail(state.selected);});
+$('#refreshRecommendations').addEventListener('click',refreshRecommendations);
 
 function saveRoute(id){if(saved.has(id)){saved.delete(id);bookmarks.delete(id);}else{const course=effectiveRoutes().find(r=>r.id===id);if(!course)return;saved.add(id);bookmarks.set(id,bookmarkCourse(course));}let ok=true;try{localStorage.setItem('flowad-bookmarks-v2',JSON.stringify([...bookmarks.values()].map(bookmarkTemplate)))}catch{ok=false}render();if(detailId===id&&$('#detailDialog').open){const b=$('#detailDialog [data-save]');const on=saved.has(id);b.classList.toggle('saved',on);b.setAttribute('aria-pressed',on);b.innerHTML=icon('bookmark')+(on?'저장됨':'저장하기')}toast(ok?(saved.has(id)?'저장한 길에 담았어요.':'저장한 길에서 지웠어요.'):'이번 세션에 저장했어요. 브라우저 보관은 사용할 수 없어요.')}
-function setTab(tab){if(tab==='saved')cancelLocationRequest();state.tab=tab;const list=tab==='saved'?effectiveRoutes().filter(r=>saved.has(r.id)):recommendations;if(list.length&&!list.some(r=>r.id===state.selected))state.selected=list[0].id;render();syncSelection();$('#resultStatus').textContent=tab==='saved'?'이 브라우저에 저장된 코스입니다.':state.location?'현재 위치에서 출발 · 거리·시간 추정':''}
+function setTab(tab){if(tab==='saved')cancelLocationRequest();state.tab=tab;const list=tab==='saved'?savedRoutes():recommendations;if(list.length&&!list.some(r=>r.id===state.selected))state.selected=list[0].id;render();syncSelection();$('#resultStatus').textContent=tab==='saved'?'이 브라우저에 저장된 코스입니다.':state.location?'현재 위치에서 출발 · 거리·시간 추정':''}
 function weatherFor(r){if(state.weatherSource==='live'){const found=state.forecastIds?.indexOf(r.id)??-1;const index=found+1;const arrival=departureTimestamp($('#departure').value)+(r.route?.legs?.[0]?.durationSeconds??r.km/2/55*3600)*1000;const w=weatherAt(state.forecasts[index],arrival);if(w)return {...w,scope:found>=0?'course':'origin'}}return{weather:state.weather,temp:state.temp,wind:state.wind,severe:false}}
 function paintWeather(){const live=state.weatherSource==='live';setWeatherIcon(state.weather);$('#sceneTemp').textContent=state.temp+'°';$('#sceneWeatherText').textContent=(live?'예보 · ':'예시 · ')+weatherName(state.weather)+' · '+state.wind+'m/s';$('#tempValue').textContent=state.temp+'°C';$('#windValue').textContent=state.wind+'m/s';$('#temperature').value=state.temp;$('#wind').value=state.wind;$$('[data-weather]').forEach(b=>{const on=b.dataset.weather===state.weather;b.classList.toggle('selected',on);b.setAttribute('aria-pressed',on)});$('#dataSourceLabel').textContent=live?'Open-Meteo 예보':state.weatherSource==='manual'?'설정한 날씨':state.weatherSource==='loading'?'예보 조회 중 · 예시 날씨':state.weatherSource==='error'?'예보 조회 실패 · 예시 날씨 적용':state.location?.kind==='demo'?'서울 체험 위치 · 예시 날씨':'위치 대기 · 전국 공개 명소 탐색';$('#sourcePill').textContent=live?'예보 반영':state.weatherSource==='loading'?'예보 조회 중':state.location?.kind==='demo'?'체험 코스':state.weatherSource==='manual'?'설정 날씨':'코스 탐색';$('#weatherModeInfo').textContent=live?'출발지와 도착 무렵의 코스 주변 예보를 반영합니다. 직접 바꾸면 시뮬레이션으로 전환합니다.':state.weatherSource==='error'?'예보를 불러오지 못했습니다. 현재 날씨는 예시입니다.':state.weatherSource==='manual'?'직접 설정한 날씨로 추천하고 있습니다.':'현재 위치 확인 후 예보를 조회합니다. 지금은 예시 날씨입니다.';syncSteppers();paintWeatherNotice();sceneAPI?.weather(state)}
 function paintWeatherNotice(){
@@ -234,22 +269,58 @@ function openDialog(d){if(state.drivingPreview){toast('정차 화면에서 설�
 function showSettings(page='trip'){setSettingsTab(page);openDialog($('#settingsDialog'))}
 function setSettingsTab(page){state.settingsTab=page;$$('[data-setting-tab]').forEach(b=>{const on=b.dataset.settingTab===page;b.classList.toggle('selected',on);b.setAttribute('aria-selected',on);b.tabIndex=on?0:-1});['trip','vehicle','weather'].forEach(key=>$('#settings'+key[0].toUpperCase()+key.slice(1)).hidden=page!==key);$('.settings-content').scrollTop=0}
 function syncSteppers(){$$('[data-step]').forEach(b=>{const [id,amount]=b.dataset.step.split(':'),input=$('#'+id);const v=+input.value;b.disabled=+amount<0?v<=+input.min:v>=+input.max})}
-function renderDetail(id){const r=recommendations.find(x=>x.id===id)||effectiveRoutes().find(x=>x.id===id);if(!r)return;detailId=id;const min=courseMinutes(r),ep=evPlan(r);const departure=departureTimestamp($('#departure').value),arrivals=arrivalTimes(r,departure);const stops=r.spots.map((s,i)=>{const time=Number.isFinite(arrivals[i])?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(arrivals[i])):'재계산 후 안내';const kind=r.route?.points[i]?.type,label=({ORIGIN:'출발',RETURN:'복귀',DESTINATION:'최종 목적지'})[kind]||'경유 '+i;return `<li><small>${time} · ${label}</small><b>${safeText(s[0])}</b><p>${safeText(s[1])}</p></li>`}).join('');
-$('#detailContent').innerHTML=`<header class="detail-top"><div><p class="overline">${safeText(r.area)} · COURSE DETAIL</p><h2>${safeText(r.name)}</h2><p>${r.tags.join(' · ')}</p></div><button class="dialog-close" data-close-detail aria-label="코스 상세 닫기">${icon('close')}</button></header><div class="detail-scroll"><div><div class="detail-metrics"><div><span>코스 예상</span><strong>${timeText(min)}</strong></div><div><span>도로 거리</span><strong>약 ${r.km}km · ${r.route?.status==='ROAD_ROUTED'?'도로 경로':'추정'}</strong></div></div><h3 class="detail-section-title">이 길을 고른 이유</h3><ul class="detail-reasons">${(r.apiReasons||reasons(r)).slice(0,4).map(t=>`<li>${safeText(t)}</li>`).join('')}</ul>${state.vehicle==='ev'?`<div class="ev-box"><strong>${icon('bolt')}${evText(ep)}</strong>${ep.source} · 배터리 ${ep.battery}% · 예상 잔여 ${Number.isFinite(ep.remaining)?Math.round(ep.remaining):'미제공'}km · 예비 ${$('#reserve').value}%<br>충전소 정보는 별도 확인이 필요합니다. 실제 호환성·운영 상태와 충전 시간은 미확인입니다.<br><button class="button-secondary" data-mock-chargers="${r.id}">모의 충전소 확인</button><p id="mockChargingResult"></p></div>`:''}</div><div><h3 class="detail-section-title" style="margin-top:0">이렇게 다녀와요</h3><ol class="timeline">${stops}</ol><p class="detail-notice">${r.route?.status==='ROAD_ROUTED'?'실제 도로 연결을 확인했어요. 현재 통행·주차와 소요 시간은 달라질 수 있어요.':'거리·시간은 추정이에요. 선택한 코스의 도로 확인이 필요해요.'}<br>${r.route?.status==='ROAD_ROUTED'?'전체 경로는 도로 제공자의 거리와 예상 시간입니다. 차량 통행 가능 여부와 도착 시간은 바뀔 수 있습니다.':'실제 도로 연결은 아직 확인 전입니다.'} 미리보기에서 전체 코스와 방문 순서를 확인할 수 있어요.</p></div>${connectionSection(r,state.integration,!!window.FlowadNative?.postMessage,state.teslaConnected)}</div><footer class="detail-footer"><button class="detail-save ${saved.has(id)?'saved':''}" data-save="${id}" aria-pressed="${saved.has(id)}">${icon('bookmark')}${saved.has(id)?'저장됨':'저장하기'}</button><button class="button-secondary" data-drive-detail="${id}">주행 화면 미리보기${icon('arrow')}</button></footer>`;
- if(state.integration==='tesla'&&state.teslaConnected&&state.teslaMultiEnabled)$('#detailContent [data-tesla-preview]')?.insertAdjacentHTML('beforebegin',multiEntryMarkup(id,true));
+function renderDetail(id){const r=routeForDetail(id);if(!r)return;detailId=id;
+ if(r.savedTemplate){
+  $('#detailContent').innerHTML=`<header class="detail-top"><h2>${safeText(r.name)}</h2><button class="dialog-close" data-close-detail aria-label="코스 상세 닫기">${icon('close')}</button></header><div class="detail-scroll"><ol class="timeline">${r.waypoints.map(p=>`<li><b>${safeText(p.name)}</b></li>`).join('')}</ol><p id="savedRouteStatus" role="status"></p><button class="button-secondary" data-saved-recalculate="${id}">이 코스 다시 계산</button><button class="button-secondary" data-saved-departure="${id}">출발 위치 선택</button></div><footer class="detail-footer"><button class="detail-save saved" data-save="${id}" aria-pressed="true">${icon('bookmark')}저장됨</button></footer>`;
+  return;
+ }
+ const min=courseMinutes(r),ep=evPlan(r);const departure=departureTimestamp($('#departure').value),arrivals=arrivalTimes(r,departure);const stops=r.spots.map((s,i)=>{const time=Number.isFinite(arrivals[i])?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(arrivals[i])):'재계산 후 안내';const kind=r.route?.points[i]?.type,label=({ORIGIN:'출발',RETURN:'복귀',DESTINATION:'최종 목적지'})[kind]||'경유 '+i;return `<li><small>${time} · ${label}</small><b>${safeText(s[0])}</b><p>${safeText(s[1])}</p></li>`}).join('');
+$('#detailContent').innerHTML=`<header class="detail-top"><div><p class="overline">${safeText(r.area)} · COURSE DETAIL</p><h2>${safeText(r.name)}</h2><p>${r.tags.join(' · ')}</p></div><button class="dialog-close" data-close-detail aria-label="코스 상세 닫기">${icon('close')}</button></header><div class="detail-scroll"><div><div class="detail-metrics"><div><span>코스 예상</span><strong>${timeText(min)}</strong></div><div><span>도로 거리</span><strong>약 ${r.km}km · ${r.route?.status==='ROAD_ROUTED'?'도로 경로':'추정'}</strong></div></div><h3 class="detail-section-title">이 길을 고른 이유</h3><ul class="detail-reasons">${(r.apiReasons||reasons(r)).slice(0,4).map(t=>`<li>${safeText(t)}</li>`).join('')}</ul>${state.vehicle==='ev'?`<div class="ev-box"><strong>${icon('bolt')}${evText(ep)}</strong>${ep.source} · 배터리 ${ep.battery}% · 예상 잔여 ${Number.isFinite(ep.remaining)?Math.round(ep.remaining):'미제공'}km · 예비 ${$('#reserve').value}%<br>충전소 정보는 별도 확인이 필요합니다. 실제 호환성·운영 상태와 충전 시간은 미확인입니다.<br><button class="button-secondary" data-mock-chargers="${r.id}">모의 충전소 확인</button><p id="mockChargingResult"></p></div>`:''}</div><div><h3 class="detail-section-title" style="margin-top:0">이렇게 다녀와요</h3><ol class="timeline">${stops}</ol><p class="detail-notice">${r.route?.status==='ROAD_ROUTED'?'실제 도로 연결을 확인했어요. 현재 통행·주차와 소요 시간은 달라질 수 있어요.':'거리·시간은 추정이에요. 선택한 코스의 도로 확인이 필요해요.'}<br>${r.route?.status==='ROAD_ROUTED'?'전체 경로는 도로 제공자의 거리와 예상 시간입니다. 차량 통행 가능 여부와 도착 시간은 바뀔 수 있습니다.':'실제 도로 연결은 아직 확인 전입니다.'} 미리보기에서 전체 코스와 방문 순서를 확인할 수 있어요.</p></div>${connectionSection(r,state.integration,!!window.FlowadNative?.postMessage,state.teslaConnected,state.teslaNavigationGranted)}</div><footer class="detail-footer"><button class="detail-save ${saved.has(id)?'saved':''}" data-save="${id}" aria-pressed="${saved.has(id)}">${icon('bookmark')}${saved.has(id)?'저장됨':'저장하기'}</button><button class="button-secondary" data-drive-detail="${id}">주행 화면 미리보기${icon('arrow')}</button></footer>`;
+ if(state.integration==='tesla'&&state.teslaConnected&&state.teslaMultiEnabled)$('#detailContent #teslaNavigationPreview')?.insertAdjacentHTML('beforebegin',multiEntryMarkup(id,true));
 }
-function showDetail(id){selectRoute(id);renderDetail(id);openDialog($('#detailDialog'))}
+function showDetail(id,{transfer=false}={}){
+ const course=routeForDetail(id);if(!course)return;
+ if(course.savedTemplate)return openSavedCourse(course);
+ selectRoute(id);renderDetail(id);openDialog($('#detailDialog'));
+ if(transfer){
+  const connection=$('#detailContent .vehicle-access');
+  if(state.integration==='tesla'&&state.teslaConnected)connection?.querySelector('[data-tesla-preview]')?.click();
+  else connection?.querySelector('select')?.focus();
+ }
+}
 function setDrivingPreview(on){if(on&&!canPreview()){toast('먼저 현재 위치에서 코스를 추천받아 주세요.');return}if(on){cancelLocationRequest();$$('dialog[open]').forEach(d=>d.close());sceneAPI?.pause();syncSelection()}state.drivingPreview=on;document.body.classList.toggle('drive-preview',on);$('#driveSummary').hidden=!on;$('#returnParked').hidden=!on;$('#driveModeBtn').setAttribute('aria-pressed',on);$('#modeLabel').textContent=on?'주행 UI 미리보기':'정차 화면';$('#modeIndicator').textContent=on?'D':'P';$('#sourcePill').textContent=on?'차량 연동 없음':state.weatherSource==='live'?'예보 반영':'코스 탐색';$('#routePanel').inert=on;$('#terrainCanvas').tabIndex=on?-1:0;$('.app-rail').inert=on;$('#driveModeBtn').setAttribute('aria-label',on?'정차 화면으로 돌아가기':'주행 화면 미리보기');if(on)$('#returnParked').focus();else $('#driveModeBtn').focus()}
 function initCarControls(){
-$('#allTab').addEventListener('click',()=>setTab('all'));$('#savedNav').addEventListener('click',()=>setTab('saved'));$('#backToResults').addEventListener('click',()=>setTab('all'));$('#routeCards').addEventListener('click',e=>{const b=e.target.closest('[data-preview]');if(b)selectRoute(b.dataset.preview)});$('#selectedDetail').addEventListener('click',()=>showDetail(state.selected));$('#heroLocate').addEventListener('click',()=>{if(state.location)updateResults();else requestPreferredLocation()});
-$$('[data-duration]').forEach(b=>b.addEventListener('click',()=>{$('#duration').value=b.dataset.duration;updateResults()}));$('#expandDuration').addEventListener('click',()=>{$('#duration').value='480';updateResults()});
+$('#allTab').addEventListener('click',()=>setTab('all'));$('#savedNav').addEventListener('click',()=>setTab('saved'));$('#backToResults').addEventListener('click',()=>setTab('all'));
+$('#routeCards').addEventListener('click',e=>{
+ const transfer=e.target.closest('[data-card-transfer]'),detail=e.target.closest('[data-card-detail]'),preview=e.target.closest('[data-preview]');
+ if(transfer)showDetail(transfer.dataset.cardTransfer,{transfer:true});
+ else if(detail)showDetail(detail.dataset.cardDetail);
+ else if(preview&&state.tab==='saved')showDetail(preview.dataset.preview);
+ else if(preview)selectRoute(preview.dataset.preview);
+});
+$('#selectedDetail').addEventListener('click',()=>showDetail(state.selected));
+$('#heroLocate').addEventListener('click',()=>{if(state.location)refreshRecommendations();else showDeparturePicker();});
+$$('[data-duration]').forEach(b=>b.addEventListener('click',()=>{if($('#duration').value===b.dataset.duration)return;$('#duration').value=b.dataset.duration;updateResults();}));$('#expandDuration').addEventListener('click',()=>{if($('#duration').value==='480')return;$('#duration').value='480';updateResults();});
 $('#settingsBtn').addEventListener('click',()=>showSettings('trip'));$('#quickSettings').addEventListener('click',()=>showSettings('trip'));$('#vehicleSettings').addEventListener('click',()=>showSettings('vehicle'));$('#applySettings').addEventListener('click',applyRecommendationSettings);$$('[data-setting-tab]').forEach(b=>{b.addEventListener('click',()=>setSettingsTab(b.dataset.settingTab));b.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const tabs=$$('[data-setting-tab]'),i=tabs.indexOf(b),j=e.key==='Home'?0:e.key==='End'?2:(i+(e.key==='ArrowRight'?1:2))%3;setSettingsTab(tabs[j].dataset.settingTab);tabs[j].focus()})});
-$('#moodChips').addEventListener('click',e=>{const b=e.target.closest('[data-mood]');if(!b)return;state.mood=b.dataset.mood;$$('[data-mood]').forEach(x=>{x.classList.toggle('selected',x===b);x.setAttribute('aria-pressed',x===b)});updateResults()});
+$('#moodChips').addEventListener('click',e=>{const b=e.target.closest('[data-mood]');if(!b||state.mood===b.dataset.mood)return;state.mood=b.dataset.mood;$$('[data-mood]').forEach(x=>{x.classList.toggle('selected',x===b);x.setAttribute('aria-pressed',x===b)});updateResults()});
 $$('[data-vehicle]').forEach(b=>b.addEventListener('click',()=>{state.vehicle=b.dataset.vehicle;$$('[data-vehicle]').forEach(x=>{x.classList.toggle('selected',x===b);x.setAttribute('aria-pressed',x===b)});$('#batteryOption').hidden=state.vehicle!=='ev';updateResults()}));
 $$('[data-weather]').forEach(b=>b.addEventListener('click',()=>{state.weather=b.dataset.weather;updateWeather()}));$$('[data-step]').forEach(b=>b.addEventListener('click',()=>{const [id,amount]=b.dataset.step.split(':'),input=$('#'+id);input.value=Math.min(+input.max,Math.max(+input.min,+input.value+(+amount)));if(id==='battery'){teslaBatteryReading=null;$('#batteryValue').textContent=input.value+'%';updateResults()}else{state[id==='temperature'?'temp':'wind']=+input.value;updateWeather()}}));
 ['duration','walking','range','reserve'].forEach(id=>$('#'+id).addEventListener('change',()=>{if(id==='range')teslaBatteryReading=null;updateResults()}));$('#departure').addEventListener('change',()=>{if(state.weatherSource==='live')applyOriginWeather();paintWeather();updateResults()});
-$('#detailDialog').addEventListener('click',e=>{const close=e.target.closest('[data-close-detail]'),save=e.target.closest('[data-save]'),drive=e.target.closest('[data-drive-detail]');const native=e.target.closest('[data-native-route]');if(native && state.integration==='pleos' && window.FlowadNative?.postMessage)sendPleosRoute(native);if(e.target.closest('[data-mock-chargers]')){showMockChargers(e.target.closest('[data-mock-chargers]').dataset.mockChargers)}if(close)$('#detailDialog').close();if(save)saveRoute(save.dataset.save);if(drive){selectRoute(drive.dataset.driveDetail);$('#detailDialog').close();setDrivingPreview(true)}});
-$('#aboutBtn').addEventListener('click',()=>openDialog($('#aboutDialog')));$$('[data-close]').forEach(b=>b.addEventListener('click',()=>$('#'+b.dataset.close).close()));$$('dialog').forEach(d=>{d.addEventListener('close',()=>{document.body.classList.remove('modal-open');if(d.id==='detailDialog')detailId=null});d.addEventListener('click',e=>{if(e.target===d){const b=d.getBoundingClientRect();if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)d.close()}})});
+$('#detailDialog').addEventListener('click',async e=>{
+ const close=e.target.closest('[data-close-detail]'),save=e.target.closest('[data-save]'),drive=e.target.closest('[data-drive-detail]');
+ const native=e.target.closest('[data-native-route]'),recalculate=e.target.closest('[data-saved-recalculate]'),departure=e.target.closest('[data-saved-departure]');
+ if(native&&state.integration==='pleos'&&window.FlowadNative?.postMessage)sendPleosRoute(native);
+ if(departure)showDeparturePicker(departure.dataset.savedDeparture);
+ if(recalculate){
+  recalculate.disabled=true;
+  try{await recalculateSavedCourse(bookmarks.get(recalculate.dataset.savedRecalculate),$('#savedRouteStatus'));}
+  finally{recalculate.disabled=false;}
+ }
+ if(e.target.closest('[data-mock-chargers]'))showMockChargers(e.target.closest('[data-mock-chargers]').dataset.mockChargers);
+ if(close)$('#detailDialog').close();if(save)saveRoute(save.dataset.save);
+ if(drive){selectRoute(drive.dataset.driveDetail);$('#detailDialog').close();setDrivingPreview(true);}
+});
+$('#aboutBtn').addEventListener('click',()=>openDialog($('#aboutDialog')));$$('[data-close]').forEach(b=>b.addEventListener('click',()=>$('#'+b.dataset.close).close()));$$('dialog').forEach(d=>{d.addEventListener('close',()=>{if(!$('dialog[open]'))document.body.classList.remove('modal-open');if(d.id==='detailDialog'&&!d.open)detailId=null});d.addEventListener('click',e=>{if(e.target===d){const b=d.getBoundingClientRect();if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)d.close()}})});
 const sketch=$('#courseFallback');
 function adjustSketch(dx=0,dy=0,factor=1){
  const svg=sketch.querySelector('svg');if(!svg)return;
@@ -435,9 +506,11 @@ async function lookupLocationAddress(location){
  paintLocation(location);
 }
 function applyLocation(location){
+ const savedCourse=state.savedDepartureCourse&&bookmarks.get(state.savedDepartureCourse);
+ state.savedDepartureCourse=null;
  invalidateLocationWork();
  setLocating(false);
- state.location=location;state.savedPoiIds=undefined;routes=[];state.courseForecastLoaded=false;state.forecastIds=[];
+ state.location=location;state.savedRoute=null;state.lastRecommendationKey=null;routes=[];state.courseForecastLoaded=false;state.forecastIds=[];
  state.originSevere=false;
  state.forecasts=[];
  state.weatherError=null;state.weatherWarning=null;
@@ -449,7 +522,14 @@ function applyLocation(location){
  location.addressStatus=lookupAddress?'주소 확인 중…':location.quality==='APPROXIMATE'?'대략적인 위치여서 건물 주소를 조회하지 않아요.':location.addressLabel?'차량에서 제공한 주소':null;
  state.weatherSource=location.kind==='demo'?'demo':'loading';
  paintLocation(location);
- if(location.kind==='demo'){
+ if(savedCourse){
+  state.tab='saved';state.selected=savedCourse.id;render();
+  loadWeather({recommend:false}).then(()=>{
+   if(state.location===location&&state.tab==='saved'&&state.selected===savedCourse.id&&bookmarks.has(savedCourse.id)){
+    openSavedCourse(savedCourse);
+   }
+  });
+ }else if(location.kind==='demo'){
   paintWeather();
   updateResults();
  }else{
@@ -464,13 +544,12 @@ function applyLocation(location){
 }
 function cancelLocationRequest(){
  if(!state.locating)return;
- const browser=state.locationRequestKind==='browser';
  invalidateLocationWork();
  setLocating(false);
- if(browser&&state.location)paintLocation(state.location);
+ if(state.location)paintLocation(state.location);
  else $('#locationLabel').textContent='현재 위치 미확인';
- publishLocationStatus('위치 확인을 취소했어요.'+(browser&&state.location?' 기존 출발지와 추천을 유지합니다.':''));
- $('#resultStatus').textContent=browser&&state.location?state.browserPreviousResultStatus:'위치 확인을 취소했어요.';
+ publishLocationStatus('위치 확인을 취소했어요.'+(state.location?' 기존 출발지와 추천을 유지합니다.':''));
+ $('#resultStatus').textContent=state.location?state.previousLocationResultStatus:'위치 확인을 취소했어요.';
 }
 async function requestLocation(){
  if(locationEnvironment.vehicle)return requestPreferredLocation();
@@ -479,7 +558,7 @@ async function requestLocation(){
  $('#locationEnvironment').value='device';
  invalidateLocationWork();
  const revision=locationRevision;
- state.browserPreviousResultStatus=$('#resultStatus').textContent;
+ state.previousLocationResultStatus=$('#resultStatus').textContent;
  state.locationRequestKind='browser';
  if(!state.location){$('#locationLabel').textContent='브라우저 위치 확인 중';$('#locationLabel').title='';}
  setLocating(true);
@@ -514,7 +593,7 @@ async function requestLocation(){
   if(state.location)paintLocation(state.location);
   else $('#locationLabel').textContent='현재 위치 미확인';
   publishLocationStatus(guidance+(state.location?' 기존 출발지와 추천을 유지합니다.':''));
-  $('#resultStatus').textContent=state.location?state.browserPreviousResultStatus:'추천에 사용할 출발 위치를 선택해 주세요.';
+  $('#resultStatus').textContent=state.location?state.previousLocationResultStatus:'추천에 사용할 출발 위치를 선택해 주세요.';
   $('#locationRecovery').textContent=guidance;
   if(['LOW_ACCURACY','UNSTABLE'].includes(error.code)&&error.fix){
    state.pendingBrowserFix=error.fix;
@@ -538,7 +617,7 @@ window.addEventListener('pagehide',cancelLocationRequest);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelLocationRequest()});
 $('#locationDialog').addEventListener('close',cancelLocationRequest);
 function applyOriginWeather(){if(!state.forecasts.length)return;const w=weatherAt(state.forecasts[0],departureTimestamp($('#departure').value));if(w){state.temp=w.temp;state.wind=w.wind;state.weather=w.weather;state.originSevere=w.severe}}
-async function loadWeather(){
+async function loadWeather({recommend=true}={}){
  if(!state.location)return;
  if(state.weatherSource==='loading'&&weatherAbort&&!weatherAbort.signal.aborted)return;
  const previous=state.weatherSource==='live'?{forecasts:state.forecasts,ids:state.forecastIds}:null;
@@ -554,7 +633,7 @@ async function loadWeather(){
   let valid=false;try{valid=forecasts.length===locations.length&&forecasts.every(s=>weatherAt(s,Date.now()));}catch{/* malformed provider arrays */}
   if(!valid)throw Object.assign(new Error('Invalid forecast'),{code:'WEATHER_INVALID'});
   state.forecasts=forecasts;state.forecastIds=locations.slice(1).map(p=>p.id);state.weatherSource='live';
-  applyOriginWeather();paintWeather();updateResults();paintLocation(state.location);
+  applyOriginWeather();paintWeather();if(recommend)updateResults();paintLocation(state.location);
  }catch(error){
   if(token!==weatherRequest)return;
   state.weatherError=weatherFailureMessage(error);
@@ -563,7 +642,7 @@ async function loadWeather(){
    state.forecasts=previous.forecasts;state.forecastIds=previous.ids;state.weatherSource='live';
    state.weatherWarning='코스 예보 조회 실패 · 출발지 예보 적용';applyOriginWeather();
   }else{state.weatherSource='error';state.forecasts=[];state.forecastIds=[];state.originSevere=false;}
-  paintWeather();updateResults();paintLocation(state.location);
+  paintWeather();if(recommend)updateResults();paintLocation(state.location);
   paintWeatherNotice();
  }finally{clearTimeout(timeout);if(weatherAbort===controller)weatherAbort=null;}
 }
@@ -573,10 +652,16 @@ function requestPreferredLocation(){
  if(provider==='tesla'){if(state.integration!=='tesla'&&!locationEnvironment.vehicle){showSettings('vehicle');toast('먼저 차량 연결 방식을 선택해 주세요.');return;}return $('#teslaLocation').click();}
  return requestLocation();
 }
+function showDeparturePicker(savedId=null){
+ cancelLocationRequest();state.savedDepartureCourse=typeof savedId==='string'?savedId:null;
+ $('#locationRecovery').textContent=state.savedDepartureCourse?'출발 위치를 선택하면 저장한 코스를 이어서 계산해요.':state.location?'현재 출발지는 '+state.location.label+'입니다. 새 위치를 확인하면 교체합니다.':'';
+ renderCities();openDialog($('#locationDialog'));
+}
 async function requestNativeLocation(){
  if(state.locating)return;
  invalidateLocationWork();
  const revision=locationRevision;
+ state.previousLocationResultStatus=$('#resultStatus').textContent;
  const controller=new AbortController();teslaLocationAbort=controller;
  state.locationRequestKind='vehicle';setLocating(true);
  $('#locationLabel').textContent='차량 위치 확인 중';
@@ -591,14 +676,14 @@ async function requestNativeLocation(){
   if(revision!==locationRevision)return;
   setLocating(false);
   if(state.location)paintLocation(state.location);else $('#locationLabel').textContent='차량 위치 미확인';
-  publishLocationStatus('차량 위치를 확인하지 못했어요. 차량 연결 상태를 확인하고 다시 조회해 주세요.');
+  publishLocationStatus('차량 위치를 확인하지 못했어요. 차량 연결 상태를 확인하고 다시 조회해 주세요.'+(state.location?' 기존 출발지와 추천을 유지합니다.':''));
  }finally{if(teslaLocationAbort===controller)teslaLocationAbort=null;}
 }
 function paintLocationEnvironment(){
  const vehicle=locationProvider(locationEnvironment,$('#locationEnvironment').value)!=='browser';
  $('#locationEnvironmentControl').hidden=locationEnvironment.vehicle;
  $('#locationSourceNote').textContent=locationEnvironment.vehicle?'현재 접속한 차량의 위치를 사용합니다.':vehicle?'연결한 차량의 위치를 사용합니다. 기기 위치와 다를 수 있습니다.':'현재 접속한 기기의 위치를 사용합니다.';
- $('#locateBtn').setAttribute('aria-label',vehicle?'차량 위치 새로고침':'현재 위치 새로고침');
+ $('#locateBtn').setAttribute('aria-label','출발 위치 설정');
  $('#emptyLocateLabel').textContent=vehicle?'차량 위치 조회':'이 기기 위치 조회';
  $('#retryLocation').textContent=locationEnvironment.vehicle?'차량 위치 다시 조회':'이 기기 위치 다시 측정';
  $('#recoveryTeslaLocation').hidden=locationEnvironment.vehicle;
@@ -606,11 +691,8 @@ function paintLocationEnvironment(){
 }
 function initLocationControls(){
  $('#locationEnvironment').value=locationEnvironment.vehicle?'vehicle':'device';
- $('#locationEnvironment').addEventListener('change',()=>{
-  cancelLocationRequest();invalidateLocationWork();state.awaitingTeslaLocation=false;state.location=null;recommendations=[];
-  render();$('#locationLabel').textContent='출발 위치 확인 전';publishLocationStatus('선택한 환경의 위치 조회 버튼을 눌러 주세요.');$('#resultStatus').textContent='';
- });
- ['locateBtn','emptyLocate'].forEach(id=>$('#'+id).addEventListener('click',requestPreferredLocation));
+ $('#locationEnvironment').addEventListener('change',()=>{paintLocationEnvironment();showDeparturePicker();});
+ ['locateBtn','emptyLocate'].forEach(id=>$('#'+id).addEventListener('click',()=>showDeparturePicker()));
  $('#retryLocation').addEventListener('click',()=>locationEnvironment.vehicle?requestPreferredLocation():requestLocation());
  $('#cancelBrowserLocation').addEventListener('click',cancelLocationRequest);
  $('#recoveryTeslaLocation').addEventListener('click',()=>{$('#locationEnvironment').value='vehicle';requestPreferredLocation();});
@@ -620,67 +702,166 @@ function initLocationControls(){
   applyLocation({...fix,quality:'APPROXIMATE',userConfirmed:true,label:'대략적인 기기 위치',kind:'gps'});
   $('#locationDialog').close();
  });
- $('#manualLocation').addEventListener('click',()=>{cancelLocationRequest();$('#locationRecovery').textContent='';renderCities();openDialog($('#locationDialog'))});$('#citySearch').addEventListener('input',renderCities);$('#cityChoices').addEventListener('click',e=>{const b=e.target.closest('[data-city]');if(!b)return;const c=departureCities().find(c=>c.name===b.dataset.city);$('#locationDialog').close();applyLocation({lat:c.lat,lng:c.lng,label:c.name,kind:'manual'})});$('#demoBtn').addEventListener('click',()=>{cancelLocationRequest();renderCities();openDialog($('#locationDialog'))});$('#restoreWeather').addEventListener('click',()=>{if(!state.location){toast('먼저 출발 위치를 알려주세요.');return}if(state.forecasts.length&&!state.weatherError){state.weatherSource='live';applyOriginWeather();paintWeather();updateResults()}else loadWeather()});renderCities();paintLocationEnvironment();
+ $('#manualLocation').addEventListener('click',()=>showDeparturePicker());$('#citySearch').addEventListener('input',renderCities);$('#cityChoices').addEventListener('click',e=>{const b=e.target.closest('[data-city]');if(!b)return;const c=departureCities().find(c=>c.name===b.dataset.city);applyLocation({lat:c.lat,lng:c.lng,label:c.name,kind:'manual'});$('#locationDialog').close();});$('#demoBtn').addEventListener('click',()=>showDeparturePicker());$('#restoreWeather').addEventListener('click',()=>{if(!state.location){toast('먼저 출발 위치를 알려주세요.');return}if(state.forecasts.length&&!state.weatherError){state.weatherSource='live';applyOriginWeather();paintWeather();updateResults()}else loadWeather()});renderCities();paintLocationEnvironment();
 }
 
 // Tesla: explicit user actions only; no polling or automatic wake.
-let teslaCsrf='';
-async function teslaStatus(){try{$('#teslaConnect').disabled=true;const r=await fetch('./api/tesla/status',{cache:'no-store'});if(!r.ok)throw 0;const d=await r.json();teslaCsrf=d.csrf;const connected=d.connection==='CONNECTED',multiEnabled=d.multiNavigation?.featureEnabled===true,changed=state.teslaConnected!==connected||state.teslaMultiEnabled!==multiEnabled;state.teslaMultiEnabled=multiEnabled;state.teslaConnected=connected;$('#teslaStatus').textContent=!d.secure?'HTTPS 환경과 Tesla 앱 설정이 필요합니다.':connected?d.locationReady?'Tesla 인증 연결됨 · 선택한 차량의 위치를 조회할 수 있습니다.':'Tesla 인증 연결됨 · 차량 선택과 위치 권한을 확인해 주세요.':'Tesla 연결 전';$('#teslaConnect').hidden=connected;$('#teslaList').hidden=!connected;$('#teslaDisconnect').hidden=!connected;$('#teslaLocation').hidden=!connected;if(changed&&state.integration==='tesla'&&detailId&&$('#detailDialog').open)renderDetail(detailId);return d;}catch{$('#teslaStatus').textContent='Tesla 연결 상태를 확인할 수 없습니다.';return null;}finally{$('#teslaConnect').disabled=false;}}
+let teslaCsrf='',teslaStatusRequest;
+function renderConnectedVehicle(){
+ const native=locationEnvironment.provider==='native'&&state.nativeVehicleName;
+ const name=native||state.teslaVehicleName;
+ const button=$('#connectedVehicle');button.hidden=!name;button.disabled=!!native||state.teslaVehicleCount===1;
+ button.textContent=name?'연결 차량 · '+name:'';
+ button.title=name||'';
+ document.body.classList.toggle('has-connected-vehicle',!!name);
+}
+if(window.FlowadVehicle?.postMessage){
+ window.FlowadVehicle.onmessage=event=>{
+  let data;try{data=JSON.parse(event.data);}catch{return;}
+  if(typeof data?.connected!=='boolean')return;
+  state.nativeVehicleName=data.connected?((typeof data.name==='string'?data.name.trim():'')||(typeof data.model==='string'?data.model.trim():'')||'Pleos 차량').slice(0,120):null;
+  renderConnectedVehicle();
+ };
+ try{window.FlowadVehicle.postMessage('VEHICLE_CONNECTION');}catch{}
+}
+function teslaStatus(){
+ if(!teslaStatusRequest)teslaStatusRequest=readTeslaStatus().finally(()=>{teslaStatusRequest=null;});
+ return teslaStatusRequest;
+}
+async function readTeslaStatus(){
+ const button=$('#teslaConnect');button.disabled=true;
+ try{
+  const r=await fetch('./api/tesla/status',{cache:'no-store'});if(!r.ok)throw Error('STATUS_UNAVAILABLE');
+  const d=await r.json();teslaCsrf=d.csrf;
+  const connected=d.connection==='CONNECTED',multiEnabled=d.multiNavigation?.featureEnabled===true,commands=d.commandsGranted===true;
+  const changed=state.teslaConnected!==connected||state.teslaMultiEnabled!==multiEnabled||state.teslaNavigationGranted!==commands;
+  state.teslaConnected=connected;state.teslaMultiEnabled=multiEnabled;state.teslaNavigationGranted=commands;
+  state.teslaLocationGranted=d.locationGranted===true;
+  state.teslaVehicleName=connected&&d.selectedVehicle?(d.vehicleName||'Tesla'):null;
+  state.teslaVehicleCount=d.vehicleCount;
+  $('#teslaStatus').textContent=!d.secure?'HTTPS 환경과 Tesla 앱 설정이 필요합니다.':state.teslaVehicleName?'Tesla 연결됨 · '+state.teslaVehicleName:connected?'Tesla 로그인 완료 · 차량 선택 필요':'Tesla 연결 전';
+  button.hidden=connected;$('#teslaList').hidden=!connected||d.vehicleCount===1;$('#teslaDisconnect').hidden=!connected;$('#teslaLocation').hidden=!connected;$('#teslaReading').hidden=!state.teslaVehicleName;
+  $('#teslaLocation').textContent=state.teslaLocationGranted?'차량 위치 조회':'차량 위치 권한 연결';
+  renderConnectedVehicle();
+  if(changed&&state.integration==='tesla'&&detailId&&$('#detailDialog').open)renderDetail(detailId);
+  return d;
+ }catch{$('#teslaStatus').textContent='Tesla 연결 상태를 확인할 수 없습니다.';return null;}
+ finally{button.disabled=false;}
+}
 async function teslaPost(path,body,{csrf=teslaCsrf,signal}={}){const r=await fetch('./api/tesla/'+path,{method:'POST',headers:{'X-CSRF-Token':csrf,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',signal});if(!r.ok){let code='REQUEST_FAILED';try{code=(await r.json()).error||code}catch{}throw Error(code)}return r.status===204?null:r.json()}
 function teslaError(e){const messages={NOT_CONNECTED:'Tesla에 로그인한 뒤 차량 위치를 조회해 주세요.',NO_VEHICLE_SELECTED:'위치 조회에 사용할 차량을 선택해 주세요.',INVALID_CSRF:'Tesla 연결 상태를 새로 확인한 뒤 다시 시도해 주세요.',REGION_ENDPOINT_UNAVAILABLE:'Tesla 계정 지역 조회에 실패했습니다 (응답 없음 또는 미지원). 차량 목록은 아직 조회하지 않았습니다.',REGION_PERMISSION_DENIED:'Tesla 계정 지역 조회 권한이 부족합니다.',REGION_SERVICE_UNAVAILABLE:'Tesla 계정 지역 조회 서비스에 응답이 없습니다.',REGION_REQUEST_FAILED:'Tesla 계정 지역 조회 요청이 실패했습니다.',VEHICLE_LIST_ENDPOINT_UNAVAILABLE:'계정 지역 확인 후 차량 목록 조회에 실패했습니다. 차량이 없다는 뜻은 아닙니다.',VEHICLE_LIST_PERMISSION_DENIED:'Tesla 차량 목록 조회 권한이 부족합니다.',VEHICLE_LIST_SERVICE_UNAVAILABLE:'Tesla 차량 목록 조회 서비스에 응답이 없습니다.',VEHICLE_LIST_REQUEST_FAILED:'Tesla 차량 목록 조회 요청이 실패했습니다.',INVALID_RESPONSE:'Tesla 차량 목록 응답 형식을 확인할 수 없습니다.',REGION_MISMATCH_OR_UNCONFIRMED:'계정 지역을 확인하지 못했거나 이 지역과 다릅니다.',HTTPS_REQUIRED:'Tesla 연결에는 HTTPS가 필요합니다.',NOT_CONFIGURED:'Tesla 앱 설정이 필요합니다.',PERMISSION_DENIED:'차량 정보 또는 위치 권한이 부족합니다.',REAUTH_REQUIRED:'인증이 만료되었거나 철회되었습니다. 다시 로그인해 주세요.',OFFLINE_OR_ASLEEP:'차량이 오프라인 또는 절전 상태입니다. 자동으로 깨우지 않습니다.',NO_DATA:'저장된 차량 상태가 없습니다.',LOCATION_UNAVAILABLE:'차량 위치 정보를 사용할 수 없습니다.',SERVICE_UNAVAILABLE:'Tesla 응답이 없거나 서비스가 일시적으로 불가합니다.'};$('#teslaData').textContent=messages[e.message]||'요청을 처리하지 못했습니다. 설정과 권한을 확인해 주세요.'}
-$('#teslaConnect').addEventListener('click', () =>
+function authorizeTeslaFeature(button,{location=false,commands=false}={}){
+  const scope=new URLSearchParams({location:String(location),commands:String(commands)});
   startTeslaLogin(
-    $('#teslaConnect'),
+    button,
     signal => teslaPost(
-      'authorize?location='+$('#teslaLocationConsent').checked+'&commands='+$('#teslaCommandConsent').checked,
-      undefined,
+      'authorize?'+scope,
+      state.teslaWork?.selectionToken?{work:state.teslaWork}:undefined,
       { signal }
     ),
     e => {
-      if (e.message === 'LOGIN_TIMEOUT') {
-        $('#teslaData').textContent = '로그인 페이지 연결이 지연되고 있어요. 다시 시도해 주세요.';
-      } else {
-        teslaError(e);
-      }
+      if (e.message === 'LOGIN_TIMEOUT') $('#teslaData').textContent = '로그인 페이지 연결이 지연되고 있어요. 다시 시도해 주세요.';
+      else teslaError(e);
+      toast($('#teslaData').textContent);
     }
   )
-);
-async function loadTeslaVehicles(){
- const revision=locationRevision;
- const v=await teslaPost('vehicles');if(revision!==locationRevision)return;
- $('#teslaVehicles').innerHTML=v.length?v.map(car=>`<button class="button-secondary" data-tesla-car="${safeText(car.id)}" data-tesla-name="${safeText(car.name||'이름 없는 차량')}">${safeText(car.name||'이름 없는 차량')} · ${safeText(car.state)}</button>`).join(''):'연결 가능한 차량이 없습니다. Tesla 계정과 차량 접근 권한을 확인해 주세요.';
- const status=await teslaStatus();if(revision!==locationRevision)return;
- $('#teslaData').textContent=status?.locationReady?'마지막 선택 차량을 유지했습니다. 차량 위치를 조회할 수 있어요.':v.length?'위치 조회에 사용할 차량을 선택해 주세요.':'연결 가능한 차량이 없습니다.';
- $('#teslaReading').hidden=!status?.locationReady;
 }
-$('#teslaList').addEventListener('click',async()=>{
- const button=$('#teslaList');if(button.disabled)return;button.disabled=true;
- try{await loadTeslaVehicles();}catch(e){teslaError(e);}finally{button.disabled=false;}
-});
-$('#settingsDialog').addEventListener('close',()=>{state.awaitingTeslaLocation=false;});
+$('#teslaConnect').addEventListener('click',e=>authorizeTeslaFeature(e.currentTarget));
+async function chooseTeslaVehicle(id){
+ if(state.teslaSelecting)return;
+ state.teslaSelecting=true;
+ try{
+  await teslaPost('select',{id});
+  teslaBatteryReading=null;
+  if($('#teslaVehicleDialog').open)$('#teslaVehicleDialog').close();
+  await teslaStatus();
+  if(state.awaitingTeslaLocation){state.awaitingTeslaLocation=false;$('#teslaLocation').click();}
+  else reopenTeslaWork();
+ }finally{state.teslaSelecting=false;}
+}
+async function loadTeslaVehicles({change=false}={}){
+ if(state.teslaLoadingVehicles)return;
+ state.teslaLoadingVehicles=true;
+ const dialog=$('#teslaVehicleDialog'),status=$('#teslaVehicleStatus'),retry=$('#retryTeslaVehicles');
+ try{
+  if(change&&!dialog.open)openDialog(dialog);
+  status.textContent='연결 가능한 차량을 확인하고 있어요…';retry.hidden=true;$('#teslaVehicles').replaceChildren();
+  const vehicles=await teslaPost('vehicles');
+  const current=await teslaStatus();
+  if(vehicles.length===1){
+   if(!current?.selectedVehicle)await chooseTeslaVehicle(vehicles[0].id);
+   else{
+    if(dialog.open)dialog.close();
+    if(state.awaitingTeslaLocation){state.awaitingTeslaLocation=false;$('#teslaLocation').click();}
+   }
+   reopenTeslaWork();return;
+  }
+  if(current?.selectedVehicle&&!change&&!state.awaitingTeslaLocation){reopenTeslaWork();return;}
+  if(!dialog.open)openDialog(dialog);
+  status.textContent=vehicles.length?'Flowad에서 사용할 차량을 선택해 주세요.':'연결 가능한 Tesla 차량이 없습니다.';
+  $('#teslaVehicles').innerHTML=vehicles.map(car=>`<button class="button-secondary" data-tesla-car="${safeText(car.id)}">${safeText(car.name)} · ${safeText(({online:'온라인',asleep:'절전',offline:'오프라인'})[car.state]||'상태 미확인')}</button>`).join('');
+  retry.hidden=vehicles.length>0;
+ }catch(error){
+  teslaError(error);if(!dialog.open)openDialog(dialog);
+  status.textContent=$('#teslaData').textContent;retry.hidden=false;
+ }finally{state.teslaLoadingVehicles=false;}
+}
+function rememberTeslaWork(course,intent){
+ if(!course?.selectionToken)return;
+ state.teslaWork={selectionToken:course.selectionToken,name:course.name,intent,km:course.km,minutes:courseMinutes(course)};
+}
+function reopenTeslaWork(){
+ const work=state.teslaReturn;
+ if(!work||state.location!==work.origin)return;
+ state.teslaReturn=null;
+ showDetail(work.courseId,{transfer:work.intent==='transfer'});
+}
+async function restoreTeslaConnection(){
+ const revision=locationRevision;
+ try{
+  const status=await teslaStatus();
+  if(status?.connection!=='CONNECTED'||revision!==locationRevision)return;
+  const work=status.workReady?await teslaPost('resume'):null;
+  if(revision!==locationRevision)return;
+  if(work?.points?.length){
+   const [first]=work.points;
+   const origin={lat:first.latitude,lng:first.longitude,label:first.name,kind:'manual'};
+   const stops=work.points.filter(p=>['SCENIC_WAYPOINT','DESTINATION'].includes(p.type));
+   const course=courseFromApi({id:work.courseId,name:work.name,estimatedMinutes:work.minutes,estimatedRoundTripKm:work.km,
+    selectionToken:work.selectionToken,waypoints:stops.map(p=>({...p,id:p.poiId})),
+    route:{status:'ESTIMATED_NOT_ROAD_ROUTED',points:work.points,legs:[]}});
+   state.location=origin;state.tab='all';state.selected=course.id;routes=[course];recommendations=routes;
+   state.teslaReturn={origin,courseId:course.id,intent:work.intent};
+   paintLocation(origin);render();
+  }
+  if(status.selectedVehicle&&status.vehicleNameCached!==false)return reopenTeslaWork();
+  await loadTeslaVehicles();
+ }catch(error){teslaError(error);}
+}
+$('#teslaList').addEventListener('click',()=>loadTeslaVehicles({change:true}));
+$('#connectedVehicle').addEventListener('click',()=>loadTeslaVehicles({change:true}));
+$('#retryTeslaVehicles').addEventListener('click',()=>loadTeslaVehicles({change:true}));
 $('#teslaVehicles').addEventListener('click',async e=>{
  const b=e.target.closest('[data-tesla-car]');if(!b)return;
- const revision=locationRevision;b.disabled=true;
+ b.disabled=true;
  try{
-  await teslaPost('select',{id:b.dataset.teslaCar});if(revision!==locationRevision)return;
-  teslaBatteryReading=null;state.teslaVehicleName=b.dataset.teslaName;
-  $('#teslaStatus').textContent='Tesla 인증 연결됨 · 선택 차량: '+state.teslaVehicleName;
-  $('#teslaData').textContent='차량 선택됨 · 실제 Tesla 데이터 조회 전';$('#teslaReading').hidden=false;$('#teslaLocation').hidden=false;
-  if(state.awaitingTeslaLocation){state.awaitingTeslaLocation=false;$('#teslaLocation').click();}
- }catch(err){if(revision===locationRevision)teslaError(err);}finally{b.disabled=false;}
+  await chooseTeslaVehicle(b.dataset.teslaCar);
+ }catch(err){teslaError(err);$('#teslaVehicleStatus').textContent=$('#teslaData').textContent;}finally{b.disabled=false;}
 });
 $('#teslaReading').addEventListener('click',async()=>{try{const d=await teslaPost('reading');teslaBatteryReading=d.status==='CACHED'?d:null;if(state.vehicle==='ev'&&state.location)updateResults();$('#teslaData').textContent=d.status==='NO_DATA'?'저장된 배터리 정보가 없습니다.':`Tesla 캐시 배터리 ${d.batteryPercent??'미제공'}% · 잔여 주행 가능 ${d.estimatedRangeKm??'미제공'}km · ${d.observedAt?new Date(d.observedAt).toLocaleString('ko-KR'):'시각 미제공'}${d.stale?' · 오래된 정보':''}`;}catch(e){teslaError(e)}});
 $('#teslaLocation').addEventListener('click',async()=>{
  if(locationEnvironment.provider==='native')return requestNativeLocation();
+ if(state.teslaLocationGranted===false&&state.teslaConnected){
+  authorizeTeslaFeature($('#teslaLocation'),{location:true});
+  return;
+ }
  if(state.locating&&state.locationRequestKind==='tesla')return;
  state.awaitingTeslaLocation=false;
  $('#locationEnvironment').value='vehicle';
  invalidateLocationWork();
  const revision=locationRevision;
- state.location=null;
+ state.previousLocationResultStatus=$('#resultStatus').textContent;
  state.locationRequestKind='tesla';
- state.tab='all';
- recommendations=[];
  setLocating(true);
  render();
  $('#naverMapButton').hidden=true;
@@ -715,10 +896,9 @@ $('#teslaLocation').addEventListener('click',async()=>{
   if(revision!==locationRevision)return;
   if(e.message==='NO_VEHICLE_SELECTED'){
    setLocating(false);state.awaitingTeslaLocation=true;
-   $('#locationLabel').textContent='차량 선택 필요';
-   publishLocationStatus('이 위치 조회에 사용할 Tesla 차량을 선택해 주세요. 기기 위치로 바꾸지 않습니다.');
+   if(state.location)paintLocation(state.location);else $('#locationLabel').textContent='차량 선택 필요';
+   publishLocationStatus('이 위치 조회에 사용할 Tesla 차량을 선택해 주세요.'+(state.location?' 기존 출발지와 추천은 유지합니다.':''));
    $('#resultStatus').textContent='차량을 선택하면 해당 차량 위치로 추천을 계속합니다.';
-   showSettings('vehicle');
    try{await loadTeslaVehicles();}catch(failure){if(revision===locationRevision)teslaError(failure);}
    return;
   }
@@ -726,10 +906,10 @@ $('#teslaLocation').addEventListener('click',async()=>{
   else if(e.message==='TESLA_LOCATION_STALE')$('#teslaData').textContent='차량 위치가 오래됐거나 시각을 확인할 수 없습니다.';
   else teslaError(e);
   setLocating(false);
-  $('#locationLabel').textContent='차량 위치 미확인';
+  if(state.location)paintLocation(state.location);else $('#locationLabel').textContent='차량 위치 미확인';
   const guidance=e.name==='AbortError'?'차량 위치 조회 시간이 초과됐어요. 다시 시도해 주세요.':$('#teslaData').textContent;
-  publishLocationStatus(guidance);
-  $('#resultStatus').textContent=locationEnvironment.vehicle?'차량 연결 상태를 확인하고 차량 위치를 다시 조회해 주세요.':'차량 위치를 확인하지 못해 추천하지 않았어요. 기기 위치나 출발 지역을 선택할 수 있습니다.';
+  publishLocationStatus(guidance+(state.location?' 기존 출발지와 추천을 유지합니다.':''));
+  $('#resultStatus').textContent=state.location?state.previousLocationResultStatus:locationEnvironment.vehicle?'차량 연결 상태를 확인하고 차량 위치를 다시 조회해 주세요.':'기기 위치나 출발 지역을 선택할 수 있습니다.';
   if(['NOT_CONNECTED','REAUTH_REQUIRED','INVALID_CSRF','PERMISSION_DENIED'].includes(e.message))showSettings('vehicle');
  }finally{
   clearTimeout(timer);
@@ -738,20 +918,29 @@ $('#teslaLocation').addEventListener('click',async()=>{
  }
 });
 $('#teslaDisconnect').addEventListener('click',async()=>{try{await teslaPost('disconnect');cancelLocationRequest();locationRevision++;teslaBatteryReading=null;$('#teslaVehicles').textContent='';$('#teslaData').textContent='서버 세션의 연결 정보를 삭제했습니다. Tesla 권한 철회는 Tesla 계정에서 별도로 진행하세요.';$('#teslaReading').hidden=true;$('#teslaLocation').hidden=true;await teslaStatus()}catch(e){teslaError(e)}});
-if(state.integration==='tesla')teslaStatus();
+if(state.integration==='tesla')restoreTeslaConnection();
+window.addEventListener('pageshow',event=>{if(event.persisted&&(state.integration==='tesla'||state.teslaConnected))restoreTeslaConnection();});
 
 function paintIntegration(){
  $('#vehicleIntegration').value=state.integration;$('#teslaIntegrationPanel').hidden=state.integration!=='tesla';
  $('#integrationNotice').textContent=state.integration==='pleos'?(window.FlowadNative?.postMessage?'차량 앱과 연결할 수 있어요. 별도 Tesla 로그인은 필요하지 않아요.':'Pleos 지원 차량의 전용 앱에서 연결할 수 있어요.'):state.integration==='other'?'경유지 이름을 복사해 차량 내비게이션에서 검색할 수 있어요.':state.integration==='tesla'?'필요한 권한을 선택하고 Tesla 계정을 연결해 주세요.':'차량 연결 없이 코스를 고르고 저장할 수 있어요.';
 }
 function setIntegration(value){
- if(!integrations.includes(value))return;state.integration=value;try{localStorage.setItem('flowad-integration',value);}catch{}paintIntegration();if(value==='tesla')teslaStatus();
+ if(!integrations.includes(value))return;state.integration=value;try{localStorage.setItem('flowad-integration',value);}catch{}paintIntegration();render();if(value==='tesla')restoreTeslaConnection();else state.teslaWork=null;
 }
 $('#vehicleIntegration').addEventListener('change',e=>setIntegration(e.target.value));
 $('#detailDialog').addEventListener('change',e=>{if(!e.target.matches('[data-detail-integration]'))return;setIntegration(e.target.value);if(detailId)renderDetail(detailId);});
 $('#detailDialog').addEventListener('click',async e=>{
- if(e.target.closest('[data-open-vehicle]')){showSettings('vehicle');return;}
- const button=e.target.closest('[data-copy-stops]');if(!button)return;const r=recommendations.find(r=>r.id===button.dataset.copyStops);if(!r)return;
+ const permission=e.target.closest('[data-tesla-command-permission]');
+ if(permission){
+  rememberTeslaWork(routeForDetail(detailId),'transfer');
+  authorizeTeslaFeature(permission,{commands:true});return;
+ }
+ if(e.target.closest('[data-open-vehicle]')){
+  if(state.integration==='tesla')rememberTeslaWork(routeForDetail(detailId),'details');
+  showSettings('vehicle');return;
+ }
+ const button=e.target.closest('[data-copy-stops]');if(!button)return;const r=routeForDetail(button.dataset.copyStops);if(!r)return;
  try{await navigator.clipboard.writeText((r.route?.points??[]).map((p,i)=>(i+1)+'. '+(({ORIGIN:'출발',DESTINATION:'최종 목적지',RETURN:'복귀'})[p.type]||'경유')+' · '+p.name).join('\n'));toast('전체 방문 순서를 복사했어요. 차량 내비에서 순서대로 검색해 주세요.');}catch{toast('복사하지 못했어요. 경유지 이름을 직접 확인해 주세요.');}
 });
 paintIntegration();
@@ -776,7 +965,7 @@ function showRoadFailure(r,output,error){
  const existing=roadButton&&!output.contains(roadButton)?roadButton:null;
  if(existing&&expired)existing.hidden=true;
  output.innerHTML=`<p>${safeText(message)}${names.length?' 확인이 필요한 지점: '+names.map(safeText).join(', '):''}</p>`+
-  (expired?'<button class="button-secondary" data-renew-navigation>코스 다시 추천받기</button>':existing?'':`<button class="button-secondary" data-road-verify="${safeText(r.id)}">도로 확인 다시 시도</button>`);
+  (expired?`<button class="button-secondary" data-renew-navigation="${safeText(r.id)}">이 코스 다시 준비</button>`:existing?'':`<button class="button-secondary" data-road-verify="${safeText(r.id)}">도로 확인 다시 시도</button>`);
  const retry=existing||output.querySelector('[data-road-verify]');
  if(!retry||expired)return;
  retry.textContent='도로 확인 다시 시도';
@@ -804,12 +993,12 @@ async function verifyRoad(r,output){
   const data=await requestRoadVerification({...roadVerificationCredential(r),...navigationConditions(),...(failedRoadAttempts.has(r)?{manualRetry:true}:{})},{signal:controller.signal});
   requested=false;
   failedRoadAttempts.delete(r);
-  if(origin!==state.location||recommendations.find(x=>x.id===r.id)!==r)return null;
+  if(origin!==state.location||routeForDetail(r.id)!==r)return null;
   Object.assign(r,applyVerifiedRoute(r,data));render();syncSelection();
   r.roadTicketUntil=Number.isSafeInteger(data.expiresAt)?data.expiresAt*1000-5000:0;
   if(roadOutput)roadOutput.innerHTML=verifiedRoadHtml(data,r);
   const retry=$('#detailContent [data-road-verify]');
-  if(retry)retry.textContent='실제 도로 확인';
+  if(retry)retry.textContent='차량 전송 전 도로 확인';
   if(detailId===r.id&&$('#detailDialog').open){
    const metrics=$$('#detailContent .detail-metrics strong');
    if(metrics[0])metrics[0].textContent=timeText(courseMinutes(r));
@@ -822,36 +1011,53 @@ async function verifyRoad(r,output){
  }catch(e){
   if(requested)failedRoadAttempts.add(r);
   if(e.message==='ROAD_PROVIDER_RATE_LIMIT'&&e.retryAfterSeconds)roadRetryAt=Date.now()+e.retryAfterSeconds*1000;
-  if(origin!==state.location||recommendations.find(x=>x.id===r.id)!==r)return null;
+  if(origin!==state.location||routeForDetail(r.id)!==r)return null;
   if(output&&output!==roadOutput)output.textContent='';
   if(roadOutput)showRoadFailure(r,roadOutput,e);
   return null;
  }finally{clearTimeout(timer);}
 }
 async function verifiedRoadTicket(course,output){
- if(!roadVerificationCredential(course))throw Error('INVALID_TICKET');
+ if(!course)throw Error('INVALID_TICKET');
+ if(!roadVerificationCredential(course)){
+  const result=await updateResults({savedCourse:course});
+  if(!result?.course||routeForDetail(course.id)!==course){
+   if(output)output.textContent='같은 방문 순서로 경로를 준비하지 못했어요. 출발지나 여정 시간을 확인해 주세요.';
+   return null;
+  }
+  course.selectionToken=result.course.selectionToken;
+  course.navigationTicket=result.course.navigationTicket;
+ }
  if(hasFreshRoadProof(course))return course.navigationTicket;
  const verified=await verifyRoad(course,output);
  return verified?.navigationTicket??null;
 }
 async function sendPleosRoute(button){
  if(navigationBusy){toast('도로 정보를 확인하고 있어요. 잠시만 기다려 주세요.');return;}
- const course=recommendations.find(r=>r.id===button.dataset.nativeRoute),origin=state.location;
+ const course=routeForDetail(button.dataset.nativeRoute),origin=state.location;
  navigationBusy=true;button.disabled=true;
  try{
   const ticket=await verifiedRoadTicket(course,$('#roadVerificationResult'));
-  if(!ticket||origin!==state.location||state.integration!=='pleos'||!recommendations.includes(course))return;
+  if(!ticket||origin!==state.location||state.integration!=='pleos'||routeForDetail(course.id)!==course)return;
   window.FlowadNative.postMessage(JSON.stringify({ticket}));
   toast('차량 앱에 코스 확인을 요청했어요. 차량 화면에서 결과를 확인해 주세요.');
  }catch(error){toast(navigationErrors[error.message]||'차량 앱에 코스를 보내지 못했어요. 다시 시도해 주세요.');}
  finally{button.disabled=false;navigationBusy=false;}
 }
-$('#detailDialog').addEventListener('click',e=>{if(e.target.closest('[data-renew-navigation]')&&!navigationBusy){$('#detailDialog').close();updateResults();}});
-$('#detailDialog').addEventListener('click',async e=>{const button=e.target.closest('[data-road-verify]');if(!button||navigationBusy)return;const r=recommendations.find(x=>x.id===button.dataset.roadVerify);if(!roadVerificationCredential(r)){toast('코스를 다시 추천받아 주세요.');return;}navigationBusy=true;button.disabled=true;try{await verifyRoad(r,$('#roadVerificationResult'));}finally{button.disabled=Date.now()<roadRetryAt;navigationBusy=false}});
+$('#detailDialog').addEventListener('click',async e=>{
+ const button=e.target.closest('[data-renew-navigation]');if(!button||navigationBusy)return;
+ const course=routeForDetail(button.dataset.renewNavigation||detailId);if(!course)return;
+ navigationBusy=true;button.disabled=true;
+ try{
+  const output=$('#roadVerificationResult');const ticket=await verifiedRoadTicket(course,output);
+  if(ticket&&$('#detailDialog').open)renderDetail(course.id);
+ }finally{button.disabled=false;navigationBusy=false;}
+});
+$('#detailDialog').addEventListener('click',async e=>{const button=e.target.closest('[data-road-verify]');if(!button||navigationBusy)return;const r=routeForDetail(button.dataset.roadVerify);if(!r)return;navigationBusy=true;button.disabled=true;try{await verifiedRoadTicket(r,$('#roadVerificationResult'));}finally{button.disabled=Date.now()<roadRetryAt;navigationBusy=false}});
 let navigationPlan=null, navigationOrigin=null, navigationBusy=false, roadRetryAt=0;
 const navigationErrors={
  REAL_ORIGIN_REQUIRED:'현재 위치를 확인하거나 출발 지역을 직접 선택하세요.',
- COMMAND_PERMISSION_REQUIRED:'설정 → 차량에서 내비 전송 권한을 선택해 다시 로그인하세요.',
+ COMMAND_PERMISSION_REQUIRED:'Tesla에서 내비 전송 권한을 승인해 주세요.',
  REAUTH_REQUIRED:'Tesla 인증이 만료됐습니다. 다시 로그인하세요.',
  COMMAND_NOT_CONFIGURED:'Tesla 앱의 서버 설정이 필요합니다.',
  NOT_CONNECTED:'Tesla에 연결되지 않았습니다. 설정 → 차량에서 먼저 로그인하세요.',
@@ -917,60 +1123,83 @@ $('#detailDialog').addEventListener('click',async e=>{
  button.disabled=true;
  try{
   if(preview){
+   const renewal=preview.hasAttribute('data-renew-plan')?state.teslaRenewal:null;
+   state.teslaRenewal=null;
    navigationPlan=null;navigationOrigin=null;
    const origin=state.location;
    if(!origin||origin.kind==='demo'||state.locating)throw Error('REAL_ORIGIN_REQUIRED');
    output.textContent='출발 위치와 경유지의 도로 경로를 확인하고 있습니다…';
-   const selectedCourse=recommendations.find(r=>r.id===preview.dataset.teslaPreview);
+   const selectedCourse=routeForDetail(preview.dataset.teslaPreview);
    const ticket=await verifiedRoadTicket(selectedCourse,output);
    if(!ticket)return;
-   if(origin!==state.location||recommendations.find(r=>r.id===selectedCourse.id)!==selectedCourse)return;
+   if(origin!==state.location||routeForDetail(selectedCourse.id)!==selectedCourse)return;
    const plan=await teslaPost('navigation/preview',{ticket,...navigationConditions()});
    if(plan.requiresVehicleCheck){renderTeslaCommand(output,plan);return}
-   if(origin!==state.location||recommendations.find(r=>r.id===selectedCourse.id)!==selectedCourse)return;
+   if(origin!==state.location||routeForDetail(selectedCourse.id)!==selectedCourse)return;
    if(plan.roadVerified!==true)throw Error('ROAD_VERIFICATION_REQUIRED');
-   navigationPlan=plan;
+   navigationPlan={...plan,courseId:selectedCourse.id};
    navigationOrigin=origin;
-   output.innerHTML=`${verifiedRoadHtml(plan,selectedCourse)}
-    <ol>${plan.stops.map(p=>`<li>${p.kind==='RETURN'?'최종 복귀':p.kind==='DESTINATION'?'최종 목적지':'경유지'} · ${safeText(p.name)}</li>`).join('')}</ol>
-    <p>선택한 한 지점의 GPS 좌표를 보냅니다. 기존 안내가 있다면 전송 전에 차량 화면의 활성 목적지를 확인하세요. 경유지는 차량 내비에서 직접 추가할 수 있습니다.</p>
-    <label>교체할 목적지 <select id="teslaStopChoice">${plan.stops.map(p=>`<option value="${p.order}">${p.order}. ${safeText(p.name)}</option>`).join('')}</select></label>
-    <p>명령 미전송</p>
-    <label><input type="checkbox" id="teslaReplaceDestination"> 정차 중이며 기존 목적지 교체를 확인했습니다.</label>
-    <button class="button-primary" data-tesla-send disabled>선택한 지점 GPS 전송</button>`;
+   const retained=renewal?.courseId===selectedCourse.id&&plan.stops.find(p=>p.order===renewal.stop?.order&&p.name===renewal.stop.name&&p.latitude===renewal.stop.latitude&&p.longitude===renewal.stop.longitude);
+   const defaultStop=retained||plan.stops.find(p=>p.kind==='DESTINATION');
+   output.innerHTML=`<label>보낼 목적지 <select id="teslaStopChoice">${plan.stops.map(p=>`<option value="${p.order}" ${p===defaultStop?'selected':''}>${p.order}. ${safeText(p.name)}</option>`).join('')}</select></label>
+    <p>선택한 한 지점을 보내면 차량의 기존 목적지가 바뀔 수 있어요.</p>
+    <label><input type="checkbox" id="teslaReplaceDestination"> 정차 중이며 기존 목적지 변경에 동의합니다.</label>
+    <button class="button-primary" data-tesla-send disabled>차량으로 보내기</button>`;
    const consent=output.querySelector('#teslaReplaceDestination');
    consent.addEventListener('change',()=>{output.querySelector('[data-tesla-send]').disabled=!(navigationPlan?.roadVerified===true&&consent.checked)});
   }else if(send){
    if(!navigationPlan||navigationPlan.roadVerified!==true||navigationOrigin!==state.location||!$('#teslaReplaceDestination').checked)throw Error('PLAN_EXPIRED');
    const order=Number($('#teslaStopChoice').value);
+   const plan=navigationPlan;
+   state.teslaRenewal={courseId:plan.courseId,stop:plan.stops.find(p=>p.order===order)};
    output.textContent='Tesla로 전송 중입니다…';
-   const result=await teslaPost('navigation/send',{planId:navigationPlan.planId,order,replaceDestination:true});
-   renderTeslaCommand(output,result);
+   const result=await teslaPost('navigation/send',{planId:plan.planId,order,replaceDestination:true});
+   if(result.error==='PLAN_EXPIRED'&&!result.requiresVehicleCheck){showPlanRenewal(output,plan);return;}
+   state.teslaRenewal=null;renderTeslaCommand(output,result);
   }else{
    const result=await teslaPost('navigation/confirm',{planId:navigationPlan.planId,order:navigationPlan.order,matched:confirm.dataset.teslaConfirm==='true'});
    renderTeslaCommand(output,result);
   }
  }catch(error){
+  if(send&&error.message==='PLAN_EXPIRED'&&navigationPlan?.courseId){showPlanRenewal(output,navigationPlan);return;}
+  if(preview&&error.message==='NO_VEHICLE_SELECTED'){
+   const course=routeForDetail(preview.dataset.teslaPreview);
+   state.teslaReturn={origin:state.location,courseId:course.id,intent:'transfer'};
+   try{await loadTeslaVehicles();}catch(e){teslaError(e);}
+   return;
+  }
   output.textContent=send&&(error instanceof TypeError||error instanceof SyntaxError||['REQUEST_FAILED','INTERNAL_ERROR','SESSION_BUSY'].includes(error.message))
    ?navigationErrors.COMMAND_RESULT_UNKNOWN
    :navigationErrors[error.message]||'요청을 완료하지 못했습니다. 전송을 시도했다면 차량 화면을 먼저 확인하세요.';
   if(preview&&['INVALID_TICKET','TICKET_EXPIRED'].includes(error.message)){
-   const course=recommendations.find(r=>r.id===preview.dataset.teslaPreview);
+   const course=routeForDetail(preview.dataset.teslaPreview);
    if(course)course.navigationTicket=null;
-   if(course?.selectionToken){output.textContent='도로 검증 유효시간이 지났어요. 같은 코스의 도로 연결을 다시 확인해 주세요.';}
-   else output.insertAdjacentHTML('beforeend','<button class="button-secondary" data-renew-navigation>코스 다시 추천받기</button>');
+   if(course)showPlanRenewal(output,{courseId:course.id});
   }
  }finally{
   navigationBusy=false;
   button.disabled=false;
  }
 });
+function showPlanRenewal(output,plan){
+ const action=plan.mode==='MULTI_STOP'?`data-tesla-multi-preview="${safeText(plan.courseId)}" data-strategy="${safeText(plan.strategy)}"`:`data-tesla-preview="${safeText(plan.courseId)}"`;
+ output.innerHTML=`<p>전송 계획을 같은 코스로 다시 준비할 수 있어요. 차량과 목적지를 다시 확인해 주세요.</p><button class="button-secondary" data-renew-plan ${action}>이 코스 다시 준비</button>`;
+}
 $('#detailDialog').addEventListener('click',async e=>{
  const preview=e.target.closest('[data-tesla-multi-preview]'),dry=e.target.closest('[data-tesla-multi-dry-run]'),confirm=e.target.closest('[data-tesla-multi-confirm]');
  const map=e.target.closest('[data-map-places]'),send=e.target.closest('[data-multi-send]');
  if((!preview&&!dry&&!confirm&&!map&&!send)||navigationBusy||state.integration!=='tesla')return;
  const output=$('#teslaNavigationPreview'),button=preview||dry||confirm||map||send,origin=state.location;
  navigationBusy=true;button.disabled=true;
+ async function checkMultiPlan(){
+  const current=navigationPlan,target=output.querySelector('#teslaMultiResult');
+  target.textContent='방문 순서와 차량 전송 조건을 확인하고 있어요…';
+  const result=await teslaPost('navigation/multi/dry-run',{planId:current.planId});
+  if(origin!==state.location||navigationPlan!==current)return;
+  navigationPlan={...current,...result};target.innerHTML=multiResultMarkup(result);
+  const consent=target.querySelector('#multiConsent'),sendButton=target.querySelector('[data-multi-send]');
+  if(consent&&sendButton)consent.addEventListener('change',()=>{sendButton.disabled=!consent.checked;});
+ }
  async function lookupPlaces(){
     const current=navigationPlan;
     output.querySelector('#teslaMultiResult').textContent='Google Maps에서 경유지 위치를 확인하고 있어요…';
@@ -987,30 +1216,29 @@ $('#detailDialog').addEventListener('click',async e=>{
  try{
   if(preview){
    navigationPlan=null;navigationOrigin=null;
-   const course=recommendations.find(r=>r.id===preview.dataset.teslaMultiPreview),strategy=preview.dataset.strategy||$('#teslaMultiStrategy')?.value||'GPS_ORDERED';
-   if(preview.dataset.strategy&&$('#teslaMultiStrategy'))$('#teslaMultiStrategy').value=strategy;
+   const course=routeForDetail(preview.dataset.teslaMultiPreview),strategy=preview.dataset.strategy||'GPS_ORDERED';
    const ticket=await verifiedRoadTicket(course,output);
-   if(!ticket||origin!==state.location||!recommendations.includes(course))return;
+   if(!ticket||origin!==state.location||routeForDetail(course.id)!==course)return;
    output.textContent='검증된 전체 방문 순서를 준비하고 있어요…';
    const result=await teslaPost('navigation/multi/preview',{ticket,strategy});
-   if(origin!==state.location||recommendations.find(r=>r.id===course.id)!==course)return;
+   if(origin!==state.location||routeForDetail(course.id)!==course)return;
    navigationPlan={...result,courseId:course.id};navigationOrigin=origin;
    output.innerHTML=result.requiresVehicleCheck?multiResultMarkup(result):multiPreviewMarkup(result,course.id);
-   if(!result.requiresVehicleCheck&&result.strategy==='WAYPOINTS'&&result.googlePlaceCoverage?.missing.length)await lookupPlaces();
+   if(!result.requiresVehicleCheck){
+    if(result.strategy==='WAYPOINTS'&&result.mappingConfigured&&result.googlePlaceCoverage?.missing.length)await lookupPlaces();
+    if(origin===state.location)await checkMultiPlan();
+   }
   }else{
    if(navigationPlan?.mode!=='MULTI_STOP'||navigationOrigin!==state.location)throw Error('PLAN_EXPIRED');
    if(map){
-    await lookupPlaces();
+    await lookupPlaces();if(origin===state.location)await checkMultiPlan();
    }else if(send){
     if(!$('#multiConsent')?.checked)return;
     const result=await teslaPost('navigation/multi/send',{planId:navigationPlan.planId,confirmAllStops:true,replaceNavigation:true,confirmMappedPlaces:true});
     if(origin!==state.location)return;
     navigationPlan=result;output.innerHTML=multiResultMarkup(result);
    }else if(dry){
-    output.querySelector('#teslaMultiResult').textContent='차량 명령 없이 경유지와 보안 조건을 점검하고 있어요…';
-    const result=await teslaPost('navigation/multi/dry-run',{planId:navigationPlan.planId});
-    if(origin!==state.location)return;
-    navigationPlan={...navigationPlan,...result};output.querySelector('#teslaMultiResult').innerHTML=multiResultMarkup(result);
+    await checkMultiPlan();
    }else{
     const matched=confirm.dataset.teslaMultiConfirm==='true',checked=!!$('#teslaMultiOrderConfirmed')?.checked;
     if(matched&&!checked)throw Error('INCOMPLETE_ROUTE_CONFIRMATION');
@@ -1020,11 +1248,11 @@ $('#detailDialog').addEventListener('click',async e=>{
    }
   }
  }catch(error){
+  if((send||dry||map)&&error.message==='PLAN_EXPIRED'&&navigationPlan?.courseId){showPlanRenewal(output,navigationPlan);return;}
   const expired=['INVALID_TICKET','TICKET_EXPIRED'].includes(error.message);
-  const course=preview&&recommendations.find(r=>r.id===preview.dataset.teslaMultiPreview);
+  const course=preview&&routeForDetail(preview.dataset.teslaMultiPreview);
   if(expired&&course)course.navigationTicket=null;
   const target=$('#teslaMultiResult')||output;target.textContent=(navigationErrors[error.message]||'전체 코스 점검을 완료하지 못했어요.')+' 차량 명령은 자동으로 다시 보내지 않아요.';
-  if(expired&&course?.selectionToken)target.textContent='도로 검증 유효시간이 지났어요. 같은 코스의 도로 연결을 다시 확인해 주세요.';
-  else if(expired)target.insertAdjacentHTML('beforeend','<button class="button-secondary" data-renew-navigation>코스 다시 추천받기</button>');
+  if(expired&&course)showPlanRenewal(output,{mode:'MULTI_STOP',courseId:course.id,strategy:preview.dataset.strategy||'GPS_ORDERED'});
  }finally{navigationBusy=false;button.disabled=false;}
 });

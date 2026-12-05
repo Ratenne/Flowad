@@ -29,6 +29,8 @@ class MainActivity : Activity() {
     private var webLocationReply: JavaScriptReplyProxy? = null
     private var webLocationRequestId: String? = null
     private var webLocationPage: String? = null
+    private var webVehicleReply: JavaScriptReplyProxy? = null
+    private var vehicleModel: String? = null
     private val webLocationTimeout = Runnable { finishWebLocation(error = "VEHICLE_LOCATION_TIMEOUT") }
     private lateinit var navi: PleosNavi
     private lateinit var restriction: ParkedRestriction
@@ -109,11 +111,13 @@ class MainActivity : Activity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                     clearWebLocation()
+                    webVehicleReply = null
                 }
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
                     if (request.isForMainFrame) { webFailed = true; render() }
                 }
                 override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                    webVehicleReply = null
                     journey?.pause(); webFailed = true; rendererGone = true
                     (view.parent as? android.view.ViewGroup)?.removeView(view); view.destroy(); render(); return true
                 }
@@ -126,6 +130,12 @@ class MainActivity : Activity() {
             settings.allowUniversalAccessFromFileURLs = false
             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
             run {
+                TrustedBridge.install(this, "FlowadVehicle") { payload, reply ->
+                    if (payload == "VEHICLE_CONNECTION") {
+                        webVehicleReply = reply
+                        publishVehicleConnection()
+                    }
+                }
                 TrustedBridge.install(this, "FlowadLocation") { payload, reply ->
                     val request = runCatching { JSONObject(payload) }.getOrNull()
                     val requestId = request?.optString("requestId") ?: ""
@@ -244,11 +254,34 @@ class MainActivity : Activity() {
         runCatching { reply.postMessage(payload.toString()) }
     }
 
+    private fun publishVehicleConnection() {
+        val payload = JSONObject().put("connected", connected)
+        if (connected && vehicleModel != null) payload.put("model", vehicleModel)
+        runCatching { webVehicleReply?.postMessage(payload.toString()) }
+    }
+
     private fun onNaviEvent(event: PleosNavi.Event) {
         if (BuildConfig.DEBUG) Log.d("FlowadNavi", "event=${event.javaClass.simpleName}")
         when (event) {
-            PleosNavi.Event.Connected -> connected = true
-            PleosNavi.Event.ConnectionFailed -> { connected = false; journey?.pause() }
+            PleosNavi.Event.Connected -> {
+                connected = true
+                publishVehicleConnection()
+                Thread {
+                    val model = restriction.vehicleModel()
+                    main.post {
+                        if (!destroyed && connected) {
+                            vehicleModel = model
+                            publishVehicleConnection()
+                        }
+                    }
+                }.start()
+            }
+            PleosNavi.Event.ConnectionFailed -> {
+                connected = false
+                vehicleModel = null
+                publishVehicleConnection()
+                journey?.pause()
+            }
             PleosNavi.Event.SearchStarted -> Unit
             PleosNavi.Event.SearchCompleted -> {
                 if (journey?.state == SegmentJourney.State.REQUESTING && !awaitingDestination && !awaitingWaypoints) {
@@ -382,6 +415,7 @@ class MainActivity : Activity() {
     }
     override fun onDestroy() {
         destroyed = true
+        webVehicleReply = null
         clearWebLocation()
         confirmation?.dismiss()
         main.removeCallbacksAndMessages(null)

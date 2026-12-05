@@ -28,7 +28,7 @@ public class TeslaIntegration {
  public static final class Session {
   private String state; private Instant stateExpiry; private Tokens tokens;
   private boolean commands,requestedCommands,locationGranted,requestedLocation;
-  private final Map<String,String> vehicles=new HashMap<>(); private String selected,lastVehicle;
+  private final Map<String,String> vehicles=new HashMap<>(),vehicleNames=new HashMap<>(); private String selected,lastVehicle;
   private ActiveDestination activeDestination;
   @Override public String toString(){return "[redacted]";}
  }
@@ -44,8 +44,9 @@ public class TeslaIntegration {
  public synchronized String begin(Session s,boolean location,boolean commands) throws Failure {
   if(clientId==null||clientId.isBlank()||secret==null||secret.isBlank()||redirect==null||!redirect.startsWith("https://"))throw new Failure("NOT_CONFIGURED");
   synchronized(s){
-   s.commands=false;s.requestedCommands=commands;s.requestedLocation=location;s.state=nonce();s.stateExpiry=clock.instant().plusSeconds(300);
-   return AUTHORIZE+"?prompt=login&response_type=code&client_id="+enc(clientId)+"&redirect_uri="+enc(redirect)+"&scope="+enc(SCOPE+(location?" vehicle_location":"")+(commands?" vehicle_cmds":""))+"&state="+enc(s.state)+"&prompt_missing_scopes=true&require_requested_scopes="+(commands||location);
+   s.requestedCommands=commands||(s.tokens!=null&&s.commands);s.requestedLocation=location||(s.tokens!=null&&s.locationGranted);
+   s.state=nonce();s.stateExpiry=clock.instant().plusSeconds(300);
+   return AUTHORIZE+"?response_type=code&client_id="+enc(clientId)+"&redirect_uri="+enc(redirect)+"&scope="+enc(SCOPE+(s.requestedLocation?" vehicle_location":"")+(s.requestedCommands?" vehicle_cmds":""))+"&state="+enc(s.state)+"&prompt_missing_scopes=true&require_requested_scopes="+(s.requestedCommands||s.requestedLocation);
   }
  }
  public void callback(Session s,String state,String code,String error) throws Failure {
@@ -53,17 +54,60 @@ public class TeslaIntegration {
    if(expected==null||state==null||!java.security.MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),state.getBytes(StandardCharsets.UTF_8))||expires==null||!clock.instant().isBefore(expires))throw new Failure("INVALID_STATE");
    if(error!=null||code==null||code.isBlank())throw new Failure("AUTHORIZATION_DENIED");
    JsonNode data=gateway.token(Map.of("grant_type","authorization_code","client_id",clientId,"client_secret",secret,"redirect_uri",redirect,"audience",AUDIENCE,"code",code));
-   s.tokens=readTokens(data);s.commands=s.requestedCommands&&hasScope(data,"vehicle_cmds");
-   s.locationGranted=s.requestedLocation&&hasScope(data,"vehicle_location");
-   s.requestedCommands=false;s.requestedLocation=false;s.vehicles.clear();s.selected=null;s.activeDestination=null;
+   s.tokens=readTokens(data);s.commands=data.hasNonNull("scope")?hasScope(data,"vehicle_cmds"):s.requestedCommands;
+   s.locationGranted=data.hasNonNull("scope")?hasScope(data,"vehicle_location"):s.requestedLocation;
+   s.requestedCommands=false;s.requestedLocation=false;s.vehicles.clear();s.vehicleNames.clear();s.selected=null;s.activeDestination=null;
   }
  }
  private Tokens readTokens(JsonNode data)throws Failure {String a=data.path("access_token").asText(""),r=data.path("refresh_token").asText("");long n=data.path("expires_in").asLong(0);if(a.isBlank()||r.isBlank()||n<=0)throw new Failure("TOKEN_RESPONSE_INVALID");return new Tokens(a,r,clock.instant().plusSeconds(n));}
  private static boolean hasScope(JsonNode data,String scope){return !data.has("scope")||Arrays.asList(data.path("scope").asText("").split("\\s+")).contains(scope);}
- private String access(Session s)throws Failure {if(s.tokens==null)throw new Failure("NOT_CONNECTED");if(!clock.instant().isBefore(s.tokens.expires.minusSeconds(30))){try{JsonNode data=gateway.token(Map.of("grant_type","refresh_token","client_id",clientId,"refresh_token",s.tokens.refresh));s.tokens=readTokens(data);s.locationGranted=s.locationGranted&&hasScope(data,"vehicle_location");s.commands=s.commands&&hasScope(data,"vehicle_cmds");if(!s.locationGranted)s.activeDestination=null;}catch(Failure e){if("REAUTH_REQUIRED".equals(e.code)||"TOKEN_RESPONSE_INVALID".equals(e.code)){s.tokens=null;s.vehicles.clear();s.selected=null;s.activeDestination=null;throw new Failure("REAUTH_REQUIRED");}throw e;}}return s.tokens.access;}
- public void disconnect(Session s){synchronized(s){s.state=null;s.stateExpiry=null;s.tokens=null;s.vehicles.clear();s.selected=null;s.lastVehicle=null;s.activeDestination=null;}}
+ private String access(Session s)throws Failure {
+  if(s.tokens==null)throw new Failure("NOT_CONNECTED");
+  if(!clock.instant().isBefore(s.tokens.expires.minusSeconds(30))){
+   try{
+    JsonNode data=gateway.token(Map.of("grant_type","refresh_token","client_id",clientId,"refresh_token",s.tokens.refresh));
+    s.tokens=readTokens(data);
+    if(data.hasNonNull("scope")){s.locationGranted=hasScope(data,"vehicle_location");s.commands=hasScope(data,"vehicle_cmds");}
+    if(!s.locationGranted)s.activeDestination=null;
+   }catch(Failure e){
+    if("REAUTH_REQUIRED".equals(e.code)||"TOKEN_RESPONSE_INVALID".equals(e.code)){
+     s.tokens=null;s.vehicles.clear();s.vehicleNames.clear();s.selected=null;s.activeDestination=null;throw new Failure("REAUTH_REQUIRED");
+    }
+    throw e;
+   }
+  }
+  return s.tokens.access;
+ }
+ public boolean reuseConnection(Session s,boolean location,boolean commands)throws Failure{synchronized(s){
+  if(s.tokens==null)return false;
+  try{access(s);}catch(Failure e){if("REAUTH_REQUIRED".equals(e.code))return false;throw e;}
+  return (!location||s.locationGranted)&&(!commands||s.commands);
+ }}
+ public void disconnect(Session s){synchronized(s){s.state=null;s.stateExpiry=null;s.tokens=null;s.vehicles.clear();s.vehicleNames.clear();s.selected=null;s.lastVehicle=null;s.activeDestination=null;}}
  public boolean connected(Session s){synchronized(s){return s.tokens!=null;}}
  public boolean locationReady(Session s){synchronized(s){return s.tokens!=null&&s.locationGranted&&s.vehicles.containsKey(s.selected);}}
+ public Map<String,Object> connectionDetails(Session s){synchronized(s){
+  if(s.tokens==null)return Map.of();
+  Map<String,Object> details=new HashMap<>();
+  if(s.commands)details.put("commandsGranted",true);
+  if(s.locationGranted)details.put("locationGranted",true);
+  if(s.vehicles.containsKey(s.selected)){
+   details.put("selectedVehicle",true);
+   details.put("vehicleCount",s.vehicles.size());
+   details.put("vehicleName",s.vehicleNames.getOrDefault(s.selected,modelName(s.vehicles.get(s.selected))));
+   details.put("vehicleNameCached",s.vehicleNames.containsKey(s.selected));
+  }
+  return details;
+ }}
+ private static String modelName(String vin){
+  if(!vin.matches("(?i)[A-HJ-NPR-Z0-9]{17}"))return "Tesla";
+  return switch(Character.toUpperCase(vin.charAt(3))){
+   case 'S','3','X','Y' -> "Model "+Character.toUpperCase(vin.charAt(3));
+   case 'C' -> "Cybertruck";
+   case 'R' -> "Roadster";
+   default -> "Tesla";
+  };
+ }
  private Failure stageFailure(String stage,Failure e){return switch(e.code){case "NO_DATA"->new Failure(stage+"_ENDPOINT_UNAVAILABLE");case "PERMISSION_DENIED"->new Failure(stage+"_PERMISSION_DENIED");case "SERVICE_UNAVAILABLE"->new Failure(stage+"_SERVICE_UNAVAILABLE");case "REQUEST_FAILED"->new Failure(stage+"_REQUEST_FAILED");default->e;};}
  static String confirmedRegion(JsonNode data)throws Failure {
   JsonNode r=data.has("response")?data.path("response"):data;
@@ -80,7 +124,16 @@ public class TeslaIntegration {
   try{resp=gateway.get("/api/1/vehicles",access(s));}catch(Failure e){handleFailure(s,e);throw stageFailure("VEHICLE_LIST",e);}
   JsonNode list=resp.path("response");if(!list.isArray())throw new Failure("INVALID_RESPONSE");
   var previous=new HashMap<>(s.vehicles);s.lastVehicle=previous.getOrDefault(s.selected,s.lastVehicle);
-  s.vehicles.clear();s.selected=null;List<Vehicle> result=new ArrayList<>();for(JsonNode v:list){String vin=v.path("vin").asText("");if(vin.isBlank()){s.vehicles.clear();throw new Failure("INVALID_RESPONSE");}String id=previous.entrySet().stream().filter(e->e.getValue().equals(vin)).map(Map.Entry::getKey).findFirst().orElseGet(this::nonce);s.vehicles.put(id,vin);if(vin.equals(s.lastVehicle))s.selected=id;result.add(new Vehicle(id,v.path("display_name").asText("Tesla"),v.path("state").asText("unknown")));}return List.copyOf(result);
+  s.vehicles.clear();s.vehicleNames.clear();s.selected=null;List<Vehicle> result=new ArrayList<>();
+  for(JsonNode v:list){
+   String vin=v.path("vin").asText("");if(vin.isBlank()){s.vehicles.clear();s.vehicleNames.clear();s.selected=null;throw new Failure("INVALID_RESPONSE");}
+   String id=previous.entrySet().stream().filter(e->e.getValue().equals(vin)).map(Map.Entry::getKey).findFirst().orElseGet(this::nonce);
+   String displayName=v.path("display_name").asText("").strip();
+   String name=displayName.isEmpty()?modelName(vin):displayName.substring(0,Math.min(displayName.length(),120));
+   s.vehicles.put(id,vin);s.vehicleNames.put(id,name);if(vin.equals(s.lastVehicle))s.selected=id;
+   result.add(new Vehicle(id,name,v.path("state").asText("unknown")));
+  }
+  return List.copyOf(result);
  }}
  public void select(Session s,String id)throws Failure{synchronized(s){if(!s.vehicles.containsKey(id))throw new Failure("INVALID_VEHICLE");s.selected=id;s.lastVehicle=s.vehicles.get(id);s.activeDestination=null;}}
  public Reading reading(Session s)throws Failure{synchronized(s){if(s.selected==null||!s.vehicles.containsKey(s.selected))throw new Failure("NO_VEHICLE_SELECTED");JsonNode data;
@@ -118,7 +171,7 @@ public class TeslaIntegration {
    return new Reading("LIVE",null,null,at,at==null||clock.instant().toEpochMilli()-at>15*60*1000,lat,lon,"AVAILABLE");
   }catch(Failure e){handleFailure(s,e);throw e;}
  }}
- private void handleFailure(Session s,Failure e){if("REAUTH_REQUIRED".equals(e.code)){s.tokens=null;s.vehicles.clear();s.selected=null;s.activeDestination=null;}}
+ private void handleFailure(Session s,Failure e){if("REAUTH_REQUIRED".equals(e.code)){s.tokens=null;s.vehicles.clear();s.vehicleNames.clear();s.selected=null;s.activeDestination=null;}}
  private ActiveDestination freshDestination(Session s,String vehicle){
   var active=s.activeDestination;
   if(active!=null&&clock.millis()-active.observedAt()>DESTINATION_BASELINE_MS){s.activeDestination=null;return null;}

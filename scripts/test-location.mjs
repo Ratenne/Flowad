@@ -23,7 +23,7 @@ let pagehide;
 const gps = {lat: 37.5, lng: 127, accuracy: 10, source: 'BROWSER_GPS'};
 const pending = [];
 const context = vm.createContext({
-  state: {location: null, weatherSource: 'demo'}, locationRevision: 0,
+  state: {tab:'all',location: null, weatherSource: 'demo'}, locationRevision: 0,
   locationEnvironment:{vehicle:false,provider:'browser'},
   teslaLocationAbort: null, teslaCsrf:'test',
   recommendationRequest: 0, recommendationAbort: null, recommendations: [],
@@ -61,7 +61,7 @@ const context = vm.createContext({
 });
 vm.runInContext(
   slice('function cancelLocationRequest()', 'function applyOriginWeather()') +
-  slice('async function updateResults()', 'function saveRoute(') +
+  slice('async function updateResults(', 'function saveRoute(') +
   slice("$('#teslaLocation').addEventListener", "$('#teslaDisconnect').addEventListener"), context
 );
 const measure = vm.runInContext('requestLocation()', context);
@@ -78,7 +78,7 @@ const tesla = get('#teslaLocation').click();
 const newerGps = vm.runInContext('requestLocation()', context);
 finishTesla({status:'LIVE', latitude: 35, longitude: 129, observedAt: Date.now()});
 await tesla;
-assert.equal(context.state.location, null);
+assert.equal(context.state.location.lat,37.5,'A pending vehicle query must keep the existing browser origin');
 finishFix({...gps, lat: 36});
 await newerGps;
 const recent = vm.runInContext('updateResults()', context);
@@ -111,7 +111,7 @@ assert.equal(context.state.tab,retainedTab);
 assert.match(get('#mainLocationStatus').textContent,/출발 위치를 확인/);
 assert.doesNotMatch(get('#mainLocationStatus').textContent,/위도|경도|1500|BROWSER|GPS/);
 assert.equal(pending.length,2,'Progress must not request recommendations');
-const previousStatus=context.state.browserPreviousResultStatus;
+const previousStatus=context.state.previousLocationResultStatus;
 pagehide();
 finishFix(gps);
 await leaving;
@@ -140,25 +140,26 @@ const failedVehicle=get('#teslaLocation').click();
 failTesla(Error('LOCATION_UNAVAILABLE'));
 await failedVehicle;
 assert.equal(context.state.locating,false);
-assert.match(get('#locationLabel').textContent,/미확인/);
+assert.equal(context.state.location,retainedLocation);
+assert.match(get('#mainLocationStatus').textContent,/기존 출발지와 추천을 유지/);
 assert.equal(measurements,beforeVehicle);
 
 // Run the actual confirmation and manual-origin handlers, plus applyLocation.
 let addressEffects=0, weatherEffects=0, recommendationEffects=0;
 Object.assign(context,{
-  paintLocationEnvironment(){}, requestPreferredLocation(){}, paintWeather(){},
+  paintLocationEnvironment(){}, requestPreferredLocation(){}, paintWeather(){}, bookmarks:new Map(),
   loadWeather(){weatherEffects++;}, updateResults(){recommendationEffects++;},
   lookupLocationAddress(){addressEffects++;},
   openDialog(node){node.open=true;},
   departureCities:()=>[{name:'테스트 출발지',lat:35.1,lng:129.1}]
 });
-vm.runInContext(slice('function applyLocation(location)', 'function cancelLocationRequest()')+
+vm.runInContext(slice('function applyLocation(location)', 'function cancelLocationRequest()')+slice('function showDeparturePicker(', 'async function requestNativeLocation()')+
   slice('function initLocationControls()', '// Tesla:')+'initLocationControls();',context);
 const approximate=vm.runInContext('requestLocation()',context);
 reportFix({fix:{...gps,accuracy:500}});
 failFix({code:'LOW_ACCURACY',fix:{...gps,accuracy:500,observedAt:Date.now()}});
 await approximate;
-assert.equal(context.state.location,null);
+assert.equal(context.state.location,retainedLocation);
 assert.equal(addressEffects+weatherEffects+recommendationEffects,0);
 assert.equal(get('#useApproximateLocation').hidden,false);
 get('#useApproximateLocation').click();
@@ -203,6 +204,17 @@ assert.equal(context.state.location.accuracy,1500);
 assert.equal(context.state.location.fallbackUsed,true);
 assert.equal(addressEffects,1,'A coarse deadline fallback must not request a precise address');
 assert.equal(weatherEffects,4,'The accepted fallback may start weather/recommendation work without a second confirmation');
+const savedTemplate={id:'dyn-resume-saved',savedTemplate:true};
+const openedSaved=[];
+context.bookmarks.set(savedTemplate.id,savedTemplate);
+context.openSavedCourse=course=>openedSaved.push(course);
+context.loadWeather=async options=>{assert.equal(options.recommend,false);};
+context.state.tab='saved';context.state.location=null;
+context.showDeparturePicker(savedTemplate.id);
+get('#cityChoices').click({target:{closest:()=>({dataset:{city:'테스트 출발지'}})}});
+await Promise.resolve();
+assert.deepEqual(openedSaved,[savedTemplate],'Picking an origin must resume the saved course without clicking it again');
+assert.equal(context.state.tab,'saved');assert.equal(context.state.savedDepartureCourse,null);
 console.log('PASS: mocked app progress, preserved results, manual edit/late callbacks, confirmation, recommendations and GPS/Tesla source separation.');
 
 const addressLookups = [];

@@ -1,7 +1,9 @@
 package kr.gyeollon.pleos
 
 import android.car.Car
+import android.car.VehiclePropertyIds
 import android.car.drivingstate.CarUxRestrictionsManager
+import android.car.hardware.property.CarPropertyManager
 import android.content.Context
 
 /** Unknown, disconnected, and errors all deny UI actions. */
@@ -29,6 +31,11 @@ class ParkedRestriction(context: Context, private val changed: (Boolean) -> Unit
         val m = manager
         allowed && c != null && c.isConnected && m != null && !m.currentCarUxRestrictions.isRequiresDistractionOptimization
     } catch (_: Exception) { false }
+    fun vehicleModel(): String? = runCatching {
+        val properties = car?.getCarManager(Car.PROPERTY_SERVICE) as? CarPropertyManager
+        properties?.getProperty(String::class.java, VehiclePropertyIds.INFO_MODEL, 0)?.value
+            ?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
     fun close() {
         allowed = false
         try { manager?.unregisterListener() } catch (_: Exception) { }

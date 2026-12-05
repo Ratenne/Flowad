@@ -190,7 +190,7 @@
             </svg></div>
         </div>
         <div class="map-toolbar">
-          <button id="terrainRetry" type="button" class="button-secondary" hidden>미리보기 다시 불러오기</button>
+          <button id="terrainRetry" type="button" class="button-secondary" hidden>3D 지형 다시 불러오기</button>
           <button id="geometryRetry" type="button" class="button-secondary" hidden>도로선 다시 불러오기</button>
           <button id="previewMode" type="button" class="button-secondary" hidden>전체 경유지 보기</button>
           <span class="scene-credit">Copernicus GLO-90 · © OpenStreetMap</span>
@@ -229,7 +229,7 @@
       <div class="trip-context"><span class="context-icon"><svg>
             <use href="#i-car" />
           </svg></span>
-        <div><span id="vehicleLabel">일반 차량</span><b id="tripContextLabel">지금 출발 · 왕복 3시간</b></div><button
+        <div><span id="vehicleLabel">일반 차량</span><button id="connectedVehicle" type="button" class="button-secondary" hidden></button><b id="tripContextLabel">지금 출발 · 왕복 3시간</b></div><button
           id="vehicleSettings" aria-label="차량 설정 변경"><svg>
             <use href="#i-settings" />
           </svg></button>
@@ -328,19 +328,10 @@
         <div id="teslaIntegrationPanel" class="vehicle-note" hidden>
           <div><strong>Tesla 차량 연결</strong>
             <p id="teslaStatus" role="status">연결 상태 확인 중</p>
-            <label>
-              <input type="checkbox" id="teslaLocationConsent"> 차량 위치 사용 동의 (선택)
-            </label>
-            <p style="display: none;">차량 위치는 Tesla에서 직접 조회하며 브라우저 GPS와 별개입니다. 위치 사용에 동의해 로그인하고 차량을 선택한 뒤 차량 위치 조회를 누르면, 차량이 있는 곳을 출발지로 추천합니다.
-              브라우저 위치에서 자동 전환하지 않습니다.</p>
-            <p>차량 조회·전송에는 Tesla 요금이 발생할 수 있습니다. 코스 상세에서 단일 목적지 교체를 선택할 수 있습니다.</p>
-            <label>
-              <input type="checkbox" id="teslaCommandConsent"> 내비 목적지 전송 권한 요청
-            </label>
-            <p>출발 위치는 도로 경로 서버로, 선택한 목적지는 Tesla로 전송합니다.</p><button id="teslaConnect" class="button-secondary">Tesla
-              로그인</button><button id="teslaList" class="button-secondary" hidden>차량 목록 조회</button><button
+            <p>차량 위치 조회와 내비 전송 권한은 해당 기능을 사용할 때 Tesla에서 요청합니다.</p>
+            <button id="teslaConnect" class="button-secondary">Tesla 로그인</button><button id="teslaList" class="button-secondary" hidden>연결 차량 변경</button><button
               id="teslaDisconnect" class="button-secondary" hidden>연결 해제</button>
-            <div id="teslaVehicles"></div><button id="teslaReading" class="button-secondary" hidden>배터리
+            <button id="teslaReading" class="button-secondary" hidden>배터리
               조회</button><button id="teslaLocation" class="button-secondary" hidden>차량 위치 조회</button>
             <p id="teslaData" role="status"></p>
           </div>
@@ -380,19 +371,28 @@
   <dialog id="detailDialog" class="detail-dialog">
     <div id="detailContent"></div>
   </dialog>
+  <dialog id="teslaVehicleDialog" class="location-dialog" aria-labelledby="teslaVehicleTitle">
+    <header class="dialog-header">
+      <h2 id="teslaVehicleTitle">연결할 Tesla 차량 선택</h2>
+      <button class="dialog-close" data-close="teslaVehicleDialog" aria-label="차량 선택 닫기"><svg><use href="#i-close" /></svg></button>
+    </header>
+    <div class="location-body">
+      <p id="teslaVehicleStatus" role="status"></p>
+      <div id="teslaVehicles" class="city-choices"></div>
+      <button id="retryTeslaVehicles" type="button" class="button-secondary" hidden>차량 목록 다시 불러오기</button>
+    </div>
+  </dialog>
   <dialog id="comparisonDialog" class="about-dialog"><header class="dialog-header"><h2>코스 비교</h2><button class="dialog-close" data-close="comparisonDialog" aria-label="비교 닫기">×</button></header><div id="comparisonContent" style="overflow:auto"></div><p>점수는 공개 메타데이터 기반 추정입니다. 실제 경치·통행·진입·주차를 보장하지 않습니다.</p></dialog>
   <dialog id="locationDialog" class="location-dialog">
     <header class="dialog-header">
       <div>
-        <p class="overline">STARTING POINT</p>
-        <h2>출발 위치만 알려주세요.</h2>
+        <h2>출발 위치 설정</h2>
       </div><button class="dialog-close" data-close="locationDialog" aria-label="출발 위치 설정 닫기"><svg>
           <use href="#i-close" />
         </svg></button>
     </header>
     <div class="location-body">
-      <p id="locationRecovery" role="status"></p><button id="retryLocation" type="button" class="button-secondary">이 기기
-        위치 다시 측정</button>
+      <p id="locationRecovery" role="status"></p><button id="retryLocation" type="button" class="button-secondary">현재 기기 위치 조회</button>
       <button id="useApproximateLocation" type="button" class="button-secondary" hidden>대략적인 기기 위치로 추천</button>
       <button id="recoveryTeslaLocation" type="button" class="button-secondary">차량 위치 조회</button>
       <p class="settings-note">기기 위치와 차량 위치는 같을 수도, 다를 수도 있습니다. 선택한 위치 출처를 출발지로 사용합니다.</p>

@@ -28,7 +28,7 @@ body.comparing .route-panel{display:none}.visual-comparison h2{font-size:24px;li
 #refreshRecommendations{font-size:14px;min-height:40px;padding:8px}#routeCards[aria-busy=true]{opacity:.8}.navigation-panel{display:grid;gap:12px}.navigation-panel select{width:100%;min-height:48px;margin-top:6px}
 .navigation-panel p,#roadVerificationResult{font-size:15px;line-height:1.6;color:var(--muted)}.navigation-panel>.button-primary{width:100%;min-height:52px}.detail-footer .button-secondary{font-size:15px}
 .vehicle-note label{display:block;margin:12px 0;line-height:1.5}.location-summary{font-size:14px;line-height:1.6}.quick-controls{grid-template-columns:1fr}
-body.comparing #selectedDetail,body.comparing #heroLocate{display:none}.route-card>label{display:flex;gap:8px;align-items:center;font-size:14px;min-height:36px;padding:4px 12px}
+body.comparing #selectedDetail,body.comparing #heroLocate{display:none}
 @media(max-width:739px),(max-aspect-ratio:6/5),(max-height:419px){
  .visual-comparison{grid-area:auto;order:-1;overflow:visible;border-right:0}.comparison-tabs{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
  .route-panel,.map-area,.visual-comparison{width:100%;min-width:0}.system-bar{width:100%;min-width:0;gap:6px}.system-right{gap:8px}#clockTime{font-size:12px}.scene-weather{flex:none}.toast{max-width:calc(100vw - 24px);font-size:14px}

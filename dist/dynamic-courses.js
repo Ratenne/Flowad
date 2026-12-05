@@ -28,7 +28,7 @@ export function courseFromApi(item){
 }
 export function bookmarkTemplate(course){
  // Only public stops. Never persist the user's origin, route geometry, weather or signed ticket.
- return {id:course.id,name:course.name,scenery:course.mood,region:course.area,description:course.intro,
+ return {id:course.id,name:course.name,scenery:course.mood,region:course.area,description:course.intro,roundTrip:course.roundTrip,
   waypoints:(course.waypoints??[]).map(p=>({id:p.id,name:p.name,latitude:p.latitude,longitude:p.longitude,description:p.description,accessStatus:p.accessStatus}))};
 }
 export function restoreBookmarks(storage){

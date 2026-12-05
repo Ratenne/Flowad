@@ -325,7 +325,7 @@ function renderDetail(id){const r=routeForDetail(id);if(!r)return;detailId=id;
  }
  const min=courseMinutes(r),ep=evPlan(r);const departure=departureTimestamp($('#departure').value),arrivals=arrivalTimes(r,departure);const stops=r.spots.map((s,i)=>{const time=Number.isFinite(arrivals[i])?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(arrivals[i])):'재계산 후 안내';const kind=r.route?.points[i]?.type,label=({ORIGIN:'출발',RETURN:'복귀',DESTINATION:'최종 목적지'})[kind]||'경유 '+i;return `<li><small>${time} · ${label}</small><b>${safeText(s[0])}</b><p>${safeText(s[1])}</p></li>`}).join('');
 $('#detailContent').innerHTML=`<header class="detail-top"><div><p class="overline">${safeText(r.area)} · COURSE DETAIL</p><h2>${safeText(r.name)}</h2><p>${r.tags.join(' · ')}</p></div><button class="dialog-close" data-close-detail aria-label="코스 상세 닫기">${icon('close')}</button></header><div class="detail-scroll"><div><div class="detail-metrics"><div><span>코스 예상</span><strong>${timeText(min)}</strong></div><div><span>도로 거리</span><strong>약 ${r.km}km · ${r.route?.status==='ROAD_ROUTED'?'도로 경로':'추정'}</strong></div></div><h3 class="detail-section-title">이 길을 고른 이유</h3><ul class="detail-reasons">${(r.apiReasons||reasons(r)).slice(0,4).map(t=>`<li>${safeText(t)}</li>`).join('')}</ul>${state.vehicle==='ev'?`<div class="ev-box"><strong>${icon('bolt')}${evText(ep)}</strong>${ep.source} · 배터리 ${ep.battery}% · 예상 잔여 ${Number.isFinite(ep.remaining)?Math.round(ep.remaining):'미제공'}km · 예비 ${$('#reserve').value}%<br>충전소 정보는 별도 확인이 필요합니다. 실제 호환성·운영 상태와 충전 시간은 미확인입니다.<br><button class="button-secondary" data-mock-chargers="${r.id}">모의 충전소 확인</button><p id="mockChargingResult"></p></div>`:''}</div><div><h3 class="detail-section-title" style="margin-top:0">이렇게 다녀와요</h3><ol class="timeline">${stops}</ol><p class="detail-notice">${r.route?.status==='ROAD_ROUTED'?'실제 도로 연결을 확인했어요. 현재 통행·주차와 소요 시간은 달라질 수 있어요.':'거리·시간은 추정이에요. 선택한 코스의 도로 확인이 필요해요.'}<br>${r.route?.status==='ROAD_ROUTED'?'전체 경로는 도로 제공자의 거리와 예상 시간입니다. 차량 통행 가능 여부와 도착 시간은 바뀔 수 있습니다.':'실제 도로 연결은 아직 확인 전입니다.'} 미리보기에서 전체 코스와 방문 순서를 확인할 수 있어요.</p></div>${connectionSection(r,state.integration,!!window.FlowadNative?.postMessage,state.teslaConnected,state.teslaNavigationGranted,state.integration==='tesla'?state.teslaVehicleName:state.nativeVehicleName)}</div><footer class="detail-footer"><button class="detail-save ${saved.has(id)?'saved':''}" data-save="${id}" aria-pressed="${saved.has(id)}">${icon('bookmark')}${saved.has(id)?'저장됨':'저장하기'}</button><button class="button-secondary" data-drive-detail="${id}">주행 화면 미리보기${icon('arrow')}</button></footer>`;
- if(state.integration==='tesla'&&state.teslaConnected&&state.teslaMultiEnabled)$('#detailContent #teslaNavigationPreview')?.insertAdjacentHTML('beforebegin',multiEntryMarkup(id,true));
+ if(state.integration==='tesla'&&state.teslaConnected&&state.teslaNavigationGranted&&state.teslaMultiEnabled)$('#detailContent #teslaNavigationPreview')?.insertAdjacentHTML('beforebegin',multiEntryMarkup(id,true));
  // if(state.integration==='tesla'&&state.teslaGpsTrialAvailable)$('#detailContent .navigation-panel')?.insertAdjacentHTML('beforeend',gpsTrialEntry(id));
  paintTransferWeather();
 }
@@ -335,8 +335,7 @@ function showDetail(id,{transfer=false}={}){
  selectRoute(id);renderDetail(id);openDialog($('#detailDialog'));
  if(transfer){
   const connection=$('#detailContent .vehicle-access');
-  if(state.integration==='tesla'&&state.teslaConnected)connection?.querySelector('[data-tesla-preview]')?.click();
-  else connection?.querySelector('button')?.focus();
+  connection?.querySelector('[data-tesla-waypoints],button')?.focus();
  }
 }
 function setDrivingPreview(on){if(on&&!canPreview()){toast('먼저 현재 위치에서 코스를 추천받아 주세요.');return}if(on){cancelLocationRequest();$$('dialog[open]').forEach(d=>d.close());sceneAPI?.pause();syncSelection()}state.drivingPreview=on;document.body.classList.toggle('drive-preview',on);$('#driveSummary').hidden=!on;$('#returnParked').hidden=!on;$('#driveModeBtn').setAttribute('aria-pressed',on);$('#modeLabel').textContent=on?'주행 UI 미리보기':'정차 화면';$('#modeIndicator').textContent=on?'D':'P';$('#sourcePill').textContent=on?'차량 연동 없음':state.weatherSource==='live'?'예보 반영':'코스 탐색';$('#routePanel').inert=on;$('#terrainCanvas').tabIndex=on?-1:0;$('.app-rail').inert=on;$('#driveModeBtn').setAttribute('aria-label',on?'정차 화면으로 돌아가기':'주행 화면 미리보기');if(on)$('#returnParked').focus();else $('#driveModeBtn').focus()}
@@ -1299,7 +1298,7 @@ const navigationErrors={
  MULTI_STOP_SEND_DISABLED:'전체 코스의 실제 차량 전송은 비활성화돼 있어요.',
  COMMAND_SCHEMA_UNCONFIRMED:'전체 코스의 명령 규격과 지원 조건을 아직 확인 중이에요.',
  COMMAND_TRANSPORT_UNVERIFIED:'전체 코스 명령의 차량 연결 지원을 아직 확인 중이에요. 실제 전송은 제한돼 있어요.',
- GOOGLE_PLACE_IDS_REQUIRED:'이 방식에는 확인된 Google 장소 정보가 필요해요. 좌표별 순서 전달을 선택해 주세요.',
+ GOOGLE_PLACE_IDS_REQUIRED:'모든 지점의 Google 장소 ID를 확인해 주세요.',
  WAYPOINT_LIMIT_EXCEEDED:'전송 가능한 지점 수를 넘었어요. 일부 지점을 생략해 보내지 않아요.',
  INVALID_NAVIGATION_ITINERARY:'방문 순서를 확인할 수 없어요. 코스를 다시 추천받아 주세요.',
  INCOMPLETE_ROUTE_CONFIRMATION:'차량 화면에서 전체 경유지와 방문 순서를 확인해 주세요.',
@@ -1447,7 +1446,7 @@ $('#detailDialog').addEventListener('click',async e=>{
  try{
   if(preview){
    navigationPlan=null;navigationOrigin=null;
-   const course=routeForDetail(preview.dataset.teslaMultiPreview),strategy=preview.dataset.strategy||'GPS_ORDERED';
+   const course=routeForDetail(preview.dataset.teslaMultiPreview),strategy=preview.dataset.strategy||'WAYPOINTS';
    const ticket=await verifiedRoadTicket(course,output);
    if(!ticket||origin!==state.location||routeForDetail(course.id)!==course)return;
    output.textContent='검증된 전체 방문 순서를 준비하고 있어요…';
@@ -1487,6 +1486,6 @@ $('#detailDialog').addEventListener('click',async e=>{
   const course=preview&&routeForDetail(preview.dataset.teslaMultiPreview);
   if(expired&&course)course.navigationTicket=null;
   const target=$('#teslaMultiResult')||output;target.textContent=(navigationErrors[error.message]||'전체 코스 점검을 완료하지 못했어요.')+' 차량 명령은 자동으로 다시 보내지 않아요.';
-  if(expired&&course)showPlanRenewal(output,{mode:'MULTI_STOP',courseId:course.id,strategy:preview.dataset.strategy||'GPS_ORDERED'});
+  if(expired&&course)showPlanRenewal(output,{mode:'MULTI_STOP',courseId:course.id,strategy:preview.dataset.strategy||'WAYPOINTS'});
  }finally{navigationBusy=false;button.disabled=false;reopenTeslaWork();}
 });

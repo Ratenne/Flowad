@@ -29,8 +29,8 @@ const places=['fixture_place_aaa','fixture_place_bbb'].map((id,i)=>({
 let serverPlan;
 const response=data=>({ok:true,status:200,json:async()=>data});
 const fetch=async(url,init)=>{
- if(url.endsWith('/tesla/status'))return response({csrf:'test-csrf',waypointsTrialAvailable:true,connection:'CONNECTED',commandsGranted:true,selectedVehicle:true,vehicleName:'시험 차량'});
- const action=url.split('/').at(-1),body=JSON.parse(init.body);calls.push({action,body,csrf:init.headers['X-CSRF-Token']});
+ if(url.endsWith('/tesla/status'))return response({csrf:'test-csrf',waypointsAvailable:true,waypointsTrialAvailable:true,connection:'CONNECTED',commandsGranted:true,selectedVehicle:true,vehicleName:'시험 차량'});
+ const action=url.split('/').at(-1),body=JSON.parse(init.body);calls.push({action,body,csrf:init.headers['X-CSRF-Token'],path:url});
  const result=()=>{
   if(action==='status')return {savedPlaces:places,vehicleName:'시험 차량',plan:null,liveEnabled:true};
   if(action==='search')return {places};
@@ -50,7 +50,7 @@ const fetch=async(url,init)=>{
  return response(result());
 };
 const context=vm.createContext({
- document:{getElementById:id=>nodes[id],createElement:()=>new Element()},navigator:{clipboard:{writeText:async text=>copied.push(text)}},
+ location:{pathname:'/flowad/tesla-waypoints-trial',hash:''},document:{getElementById:id=>nodes[id],createElement:()=>new Element()},navigator:{clipboard:{writeText:async text=>copied.push(text)}},
  fetch,URLSearchParams,Option:class{constructor(label,value){this.label=label;this.value=value;}},
  FormData:class{constructor(form){this.data=form.data??{}}get(key){return this.data[key]??''}getAll(key){return this.get(key)}}
 });
@@ -81,7 +81,7 @@ assert.equal(calls.filter(c=>c.action==='send').length,0);
 nodes.consent.checked=true;nodes.consent.onchange();
 assert.equal(nodes.send.disabled,false);
 nodes.send.onclick();nodes.send.onclick();await settle();
-assert.deepEqual(calls.filter(c=>c.action==='send'),[{action:'send',csrf:'test-csrf',body:{
+assert.deepEqual(calls.filter(c=>c.action==='send'),[{action:'send',csrf:'test-csrf',path:'./api/tesla/navigation/waypoints-trial/send',body:{
  planId:'test-plan',approval:'test-approval',parked:true,acceptRouteReplacement:true,accessCode:'test-code'
 }}]);
 await submit('observation',{scenario:'ADDRESS',behaviors:['START_REQUIRED','ROUTE_REPLACED'],observedCount:'2',totalActions:'1',startActions:'1'});
@@ -109,3 +109,32 @@ nodes.send.onclick();await settle();
 assert.equal(calls.filter(c=>c.action==='send').length,2);
 assert.equal(calls.filter(c=>c.action==='road-check').length,1);
 console.log('PASS: road lookup only runs on request and its failure does not block WAYPOINTS consent or send.');
+
+const normalNodes=Object.fromEntries(Object.keys(nodes).map(id=>[id,new Element()]));
+const normal=vm.createContext({
+ location:{pathname:'/flowad/tesla-waypoints.html',hash:'#stop=Sejong+Center&stop=DDP'},
+ document:{getElementById:id=>normalNodes[id],createElement:()=>new Element()},
+ fetch,URLSearchParams,Option:class{constructor(label,value){this.label=label;this.value=value;}},
+ FormData:class{constructor(){}}
+});
+vm.runInContext(script,normal);
+await settle();
+assert.equal(normalNodes.unlock.hidden,true);
+assert.equal(normalNodes.trial.hidden,false);
+assert.equal(normalNodes.heading.textContent,'Tesla 경유지 보내기');
+assert.equal(normalNodes.courseSearchButtons.children.length,2);
+for(const item of places){
+ normalNodes.placeId.value=item.id;
+ normalNodes.verify.submit({preventDefault(){},currentTarget:normalNodes.verify});
+ await settle();
+}
+await normalNodes.dry.onclick();
+assert.equal(calls.at(-1).path,'./api/tesla/navigation/waypoints/dry-run');
+assert.equal(calls.at(-1).body.accessCode,undefined);
+assert.equal(normalNodes.send.disabled,true);
+normalNodes.consent.checked=true;normalNodes.consent.onchange();
+normalNodes.send.onclick();await settle();
+assert.equal(calls.at(-1).path,'./api/tesla/navigation/waypoints/send');
+assert.equal(calls.at(-1).body.accessCode,undefined);
+assert.equal(calls.at(-1).body.parked,true);
+console.log('PASS: regular production composer uses WAYPOINTS and retains approval without a tester access code.');

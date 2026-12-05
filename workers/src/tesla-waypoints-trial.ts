@@ -8,8 +8,7 @@ import {commandAcceptance,maxNavigationStops,waypointNavigationCommand} from './
 import type {Bindings,Env,Plan,Session,TrialPlaceEvidence,WaypointsTrial} from './types';
 import {bytes,Failure,hash,now} from './utils';
 
-export const waypointsTrialActions=['status','search','verify','road-check','dry-run','send','report','reset'];
-const route='/navigation/waypoints-trial/';
+export const waypointsActions=['status','search','verify','road-check','dry-run','send','report','reset'];
 const command='navigation_waypoints_request';
 const planInput=z.object({planId:z.uuid()});
 const placeIds=z.array(placeId).min(2).max(maxNavigationStops)
@@ -31,6 +30,9 @@ type TrialPlan=Plan & {waypointsTrial:WaypointsTrial};
 export function waypointsTrialEnabled(env:Env){
  const length=env.TESLA_WAYPOINTS_TRIAL_ACCESS_CODE?.length??0;
  return env.TESLA_WAYPOINTS_TRIAL_ENABLED==='true'&&length>=32&&length<=256&&configured(env);
+}
+export function waypointsEnabled(env:Env){
+ return configured(env)&&['dry-run','enabled'].includes(env.TESLA_MULTI_STOP_MODE??'');
 }
 function liveEnabled(env:Env){
  return env.TESLA_MULTI_STOP_MODE==='enabled'&&env.TESLA_MULTI_STOP_SEND_ENABLED==='true';
@@ -80,7 +82,7 @@ function view(p:TrialPlan,s:Session,env:Env){
   ...(!trial.dryRunApproval||!trial.placeEvidenceHash?['DRY_RUN_REQUIRED']:[])
  ];
  const wire=waypointNavigationCommand(trial.placeIds);
- return {planId:p.id,strategy:'WAYPOINTS',command,vehicleName:trial.vehicleName,
+ return {planId:p.id,mode:p.mode,strategy:'WAYPOINTS',command,vehicleName:trial.vehicleName,
   stopCount:trial.placeIds.length,commandCount:1,schemaValidated:true,wireRequests:[wire],fulfillsSingleRequestGoal:true,
   roadResults:selectedPlaces.flatMap(place=>place?[placeView(place)]:[]),
   requestedOrder:trial.placeIds,placeCount:trial.placeIds.length,verifiedCount:trial.placeIds.length,currentVerifiedCount,
@@ -95,17 +97,20 @@ function view(p:TrialPlan,s:Session,env:Env){
 function audit(p:TrialPlan,s:Session,env:Env){
  if(env.SAFE_UPSTREAM_DIAGNOSTICS!=='true')return;
  const result=view(p,s,env);
- console.info(JSON.stringify({event:'tesla_waypoints_trial',planId:p.id,strategy:result.strategy,command,
+ console.info(JSON.stringify({event:'tesla_waypoints_trial',planId:p.id,mode:p.mode,strategy:result.strategy,command,
   attemptedCommands:p.attempted,placeCount:result.placeCount,verifiedCount:result.verifiedCount,
   schemaValidated:!!result.dryRun,apiStatus:result.apiStatus,error:p.error,failureStage:result.failureStage,...result.diagnostics,
   transport:result.transport,vehicleConfirmation:result.vehicleConfirmation}));
 }
-export function mountWaypointsTrial(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:(s:Session)=>string,label:(s:Session,id:string)=>string){
+export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:(s:Session)=>string,label:(s:Session,id:string)=>string,mode:'WAYPOINTS'|'WAYPOINTS_TRIAL'){
+ const trial=mode==='WAYPOINTS_TRIAL', route=trial?'/navigation/waypoints-trial/':'/navigation/waypoints/';
  function operation<T extends z.ZodRawShape>(action:string,shape:T,handler:(c:C,l:Lease,vehicle:string,input:z.output<z.ZodObject<T>>)=>Promise<unknown>){
   tesla.post(route+action,async c=>{
    const raw=await c.req.json();
-   const {accessCode}=z.object({accessCode:z.string().min(1).max(256)}).parse(raw);
-   await requireTester(c.env,accessCode);
+   if(trial){
+    const {accessCode}=z.object({accessCode:z.string().min(1).max(256)}).parse(raw);
+    await requireTester(c.env,accessCode);
+   }else if(!waypointsEnabled(c.env))throw new Failure('WAYPOINTS_DISABLED',403);
    const l=lease(c),vehicle=selected(l.data);
    if(!l.data.commands)throw new Failure('COMMAND_PERMISSION_REQUIRED',403);
    const input=z.object(shape).parse(raw);
@@ -114,12 +119,12 @@ export function mountWaypointsTrial(tesla:Hono<Bindings>,lease:(c:C)=>Lease,sele
  }
  function find(s:Session,id:string,vehicle:string):TrialPlan{
   const p=s.plan;
-  if(p?.mode!=='WAYPOINTS_TRIAL'||!p.waypointsTrial||p.id!==id||p.vehicle!==vehicle)throw new Failure('PLAN_EXPIRED');
+  if(p?.mode!==mode||!p.waypointsTrial||p.id!==id||p.vehicle!==vehicle)throw new Failure('PLAN_EXPIRED');
   return p as TrialPlan;
  }
  operation('status',{},async(c,{data:s},vehicle)=>({
   vehicleName:label(s,vehicle),savedPlaces:freshPlaces(s).map(placeView),liveEnabled:liveEnabled(c.env),
-  plan:s.plan?.mode==='WAYPOINTS_TRIAL'&&s.plan.vehicle===vehicle?view(s.plan as TrialPlan,s,c.env):null
+  plan:s.plan?.mode===mode&&s.plan.vehicle===vehicle?view(s.plan as TrialPlan,s,c.env):null
  }));
  operation('search',{query:z.string().trim().min(2).max(150)},async(c,{data:s},_vehicle,{query})=>{
   const places=await searchTrialPlaces(query,c.env);
@@ -150,7 +155,7 @@ export function mountWaypointsTrial(tesla:Hono<Bindings>,lease:(c:C)=>Lease,sele
  });
  operation('dry-run',{placeIds},async(c,{data:s},vehicle,input)=>{
   if(s.plan?.pending)throw new Failure('DUPLICATE_OR_UNCONFIRMED_COMMAND',409);
-  if(s.plan?.mode==='WAYPOINTS_TRIAL'&&(s.plan.status!=='NOT_SENT'||s.plan.waypointsTrial?.observation))throw new Failure('WAYPOINTS_TRIAL_RESET_REQUIRED',409);
+  if(s.plan?.mode===mode&&(s.plan.status!=='NOT_SENT'||s.plan.waypointsTrial?.observation))throw new Failure('WAYPOINTS_TRIAL_RESET_REQUIRED',409);
   const places=freshPlaces(s),matches=input.placeIds.map(id=>places.find(place=>place.id===id));
   const verified=matches.filter((place):place is TrialPlaceEvidence=>!!place);
   const verifiedCount=verified.length;
@@ -158,18 +163,18 @@ export function mountWaypointsTrial(tesla:Hono<Bindings>,lease:(c:C)=>Lease,sele
   const blockers=verifiedCount!==input.placeIds.length?['GOOGLE_PLACE_IDS_REQUIRED']:[];
   const id=crypto.randomUUID();
   if(blockers.length){
-   if(s.plan?.mode==='WAYPOINTS_TRIAL')delete s.plan;
+   if(s.plan?.mode===mode)delete s.plan;
    const result={status:'DRY_RUN_BLOCKED',testPlanId:id,strategy:'WAYPOINTS',command,placeCount:input.placeIds.length,
     verifiedCount,attemptedCommands:0,stopCount:input.placeIds.length,commandCount:0,schemaValidated:false,
     wireRequests:[],fulfillsSingleRequestGoal:false,apiStatus:'NOT_SENT',canSend:false,blockers,
     roadResults:verified.map(placeView),
     failureStage:'GOOGLE_PLACE_VALIDATION'};
    if(c.env.SAFE_UPSTREAM_DIAGNOSTICS==='true')console.info(JSON.stringify({event:'tesla_waypoints_trial',
-    testPlanId:id,command,stopCount:result.stopCount,verifiedCount,failureStage:result.failureStage,blockers}));
+    testPlanId:id,mode,command,stopCount:result.stopCount,verifiedCount,failureStage:result.failureStage,blockers}));
    return result;
   }
   const wire=waypointNavigationCommand(input.placeIds),evidence=await placeEvidenceHash(matches);
-  const p:TrialPlan={id,mode:'WAYPOINTS_TRIAL',vehicle,expires:Math.min(now()+300,...matches.map(p=>p!.expires)),
+  const p:TrialPlan={id,mode,vehicle,expires:Math.min(now()+300,...matches.map(p=>p!.expires)),
    stops:[],attempted:0,status:'NOT_SENT',vehicleStatus:'VEHICLE_NOT_CONFIRMED',pending:false,
    waypointsTrial:{placeIds:input.placeIds,vehicleName:label(s,vehicle),placeEvidenceHash:evidence,dryRunApproval:await hash(JSON.stringify([id,vehicle,wire,evidence]))}};
   s.plan=p;

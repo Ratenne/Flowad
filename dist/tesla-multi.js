@@ -7,13 +7,13 @@ function coverageMarkup(coverage){
 }
 export function multiEntryMarkup(id,enabled){
  if(!enabled)return '';
- return '<section><button class="button-secondary" data-strategy="GPS_ORDERED" data-tesla-multi-preview="'+safe(id)+'">전체 코스 보내기</button><details><summary>전송 방식 및 지원 정보</summary><p>좌표별 순차 전달과 장소 ID를 이용한 일괄 등록을 각각 검증할 수 있어요.</p><button class="button-secondary" data-strategy="WAYPOINTS" data-tesla-multi-preview="'+safe(id)+'">장소 ID로 전체 코스 검증</button><button class="button-secondary" data-copy-stops="'+safe(id)+'">전체 방문 순서 복사</button></details></section>';
+ return '<section><button class="button-secondary" data-strategy="WAYPOINTS" data-tesla-multi-preview="'+safe(id)+'">추천 코스 전체 준비</button> <button class="button-secondary" data-copy-stops="'+safe(id)+'">전체 방문 순서 복사</button></section>';
 }
 export function multiPreviewMarkup(plan,courseId){
  const mapping=plan.strategy==='WAYPOINTS'&&!plan.googlePlaceCoverage?.complete&&plan.mappingConfigured?'<button class="button-secondary" data-map-places>확인하지 못한 장소 다시 확인</button>':'';
  const failures=(plan.mappingResults||[]).filter(r=>r.status==='UNMAPPED'||r.status==='PENDING');
  const reason=r=>({GOOGLE_PLACES_NOT_CONFIGURED:'장소 검색 연결 준비 중',PUBLIC_POI_REQUIRED:'공개 장소 정보 없음',GOOGLE_PLACE_LOCATION_MISMATCH:'장소와 경유지의 좌표 불일치',GOOGLE_PLACE_NOT_FOUND:'검색 결과 없음',GOOGLE_PLACE_MATCH_UNCERTAIN:'후보 구분 불가',GOOGLE_PLACES_CONFIGURATION_ERROR:'Google 인증 또는 요청 설정 확인 필요',GOOGLE_PLACES_UNAVAILABLE:'Google 요청 실패',GOOGLE_PLACES_DAILY_LIMIT:'오늘 검색 한도 도달',GOOGLE_PLACES_MONTHLY_LIMIT:'이번 달 검색 한도 도달'})[r.reason]||'위치 일치 확인 불가';
- const feedback=failures.length?'<ul>'+failures.map(r=>'<li>'+safe(r.name)+' · '+reason(r)+'</li>').join('')+'</ul><p>좌표별 순차 방식도 별도로 점검할 수 있어요.</p>':'';
+ const feedback=failures.length?'<ul>'+failures.map(r=>'<li>'+safe(r.name)+' · '+reason(r)+'</li>').join('')+'</ul><p>Google Place ID를 직접 선택하려면 경유지 선택 및 Tesla 전송을 사용하세요.</p>':'';
  return '<h4>전체 드라이브 코스</h4><p>출발 · '+safe(plan.origin?.name??'차량 현재 위치')+'</p>'+names(plan.stops??[])+
  '<p>차량은 현재 위치에서 전체 방문 순서를 기준으로 길을 계산해요.</p><div id="teslaMultiResult" role="status">보낼 수 있는지 확인하고 있어요…</div><details><summary>전송 방식 및 검증 세부 정보</summary><p>'+(plan.strategy==='GPS_ORDERED'?'좌표별 순차 전달':'장소 ID로 전체 코스 등록')+'</p>'+mapping+feedback+coverageMarkup(plan.googlePlaceCoverage&&plan.strategy==='WAYPOINTS'?plan.googlePlaceCoverage:null)+'<button class="button-secondary" data-tesla-multi-dry-run>전송 조건 다시 확인</button><button class="button-secondary" data-copy-stops="'+safe(courseId)+'">전체 방문 순서 복사</button></details>';
 }

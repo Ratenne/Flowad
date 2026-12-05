@@ -7,13 +7,13 @@ import { charging } from './charging';
 import { locations } from './location';
 import {cleanupGooglePlaces} from './google-places';
 import {keepaliveCron,runRoadKeepalive} from './road-keepalive';
-import {waypointsTrialActions} from './tesla-waypoints-trial';
+import {waypointsActions} from './tesla-waypoints-trial';
 const methods:Record<string,'GET'|'POST'>={
   ...recommendationMethods,'/api/charging/recommendations':'POST',
   '/api/location/address':'POST','/api/location/map-config':'GET',
   ...Object.fromEntries(['status','callback','authorize','resume','disconnect','vehicles','select','reading','location','navigation/preview','navigation/destination/preview','navigation/send','navigation/confirm','navigation/multi/preview','navigation/multi/dry-run','navigation/multi/send','navigation/multi/confirm','navigation/multi/map-places',
    // ...['status','prepare','send','report','stop','reset'].map(action=>'navigation/gps-trial/'+action),
-   ...waypointsTrialActions.map(action=>'navigation/waypoints-trial/'+action)].map(p=>['/api/tesla/'+p,p==='status'||p==='callback'?'GET':'POST'])) as Record<string,'GET'|'POST'>
+   ...['waypoints','waypoints-trial'].flatMap(surface=>waypointsActions.map(action=>'navigation/'+surface+'/'+action))].map(p=>['/api/tesla/'+p,p==='status'||p==='callback'?'GET':'POST'])) as Record<string,'GET'|'POST'>
 };
 export const app=createApiApp(methods);
 mountRecommendationApi(app);
@@ -30,6 +30,9 @@ export default {
       }
       if(prefix&&(u.pathname===prefix||u.pathname==='/'))return Response.redirect(new URL(prefix+'/',u).href,308);
       if(prefix&&u.pathname.startsWith(prefix+'/'))u.pathname=u.pathname.slice(prefix.length);
+      // Both composer URLs use the same HTML and JavaScript. Keep the public URL
+      // at the browser so it selects the regular endpoint and OAuth return path.
+      if(/^\/tesla-waypoints(?:\.html)?$/.test(u.pathname))u.pathname='/tesla-waypoints-trial';
       const response=await env.ASSETS.fetch(new Request(u,request)),location=response.headers.get('Location');
       if(prefix&&location&&response.status>=300&&response.status<400){
         const target=new URL(location,u);

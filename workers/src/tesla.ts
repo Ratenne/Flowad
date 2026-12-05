@@ -11,7 +11,7 @@ import {commandAcceptance,confirmsNewDestination,destinationBeforeSend,gpsNaviga
 import {mountTeslaMulti} from './tesla-multi';
 // GPS step testing is archived in tesla-gps-trial.ts.
 // import {mountTeslaGpsTrial,observeGpsTrialDestination} from './tesla-gps-trial';
-import {mountWaypointsTrial,waypointsTrialEnabled} from './tesla-waypoints-trial';
+import {mountWaypoints,waypointsEnabled,waypointsTrialEnabled} from './tesla-waypoints-trial';
 import {resolveSelection} from './tickets';
 
 const response=z.object({response:z.unknown()});
@@ -71,8 +71,9 @@ tesla.get('/status',async c=>{
   return c.json({connection:s.tokens?'CONNECTED':'NOT_CONNECTED',oauthStatus:s.tokens?'OAUTH_CONNECTED':'NOT_CONNECTED',
     ...(selectedVehicle?{selectedVehicle:true,vehicleCount:Object.keys(s.vehicles).length,vehicleName:selectedVehicleName(s,selectedVehicle),vehicleNameCached:!!s.vehicleNames?.[selectedVehicle]}:{}),
     ...(s.tokens&&s.locationGranted?{locationGranted:true}:{}),...(s.tokens&&s.commands?{commandsGranted:true}:{}),...(s.tokens&&s.work?.ready?{workReady:true}:{}),
+    ...(secure(c)&&waypointsEnabled(c.env)?{waypointsAvailable:true}:{}),
     ...(secure(c)&&waypointsTrialEnabled(c.env)?{waypointsTrialAvailable:true}:{}),
-    locationReady:secure(c)&&!!(s.locationGranted&&selectedVehicle),navigation:configured(c.env)?'SINGLE_DESTINATION':'NOT_CONFIGURED',csrf:s.csrf,secure:secure(c),...(multiCapabilities(c.env).featureEnabled?{multiNavigation:multiCapabilities(c.env)}:{}),message:'단일 목적지 GPS 전송 후 차량 화면에서 경로 안내를 확인하세요.'});
+    locationReady:secure(c)&&!!(s.locationGranted&&selectedVehicle),navigation:waypointsEnabled(c.env)?'WAYPOINTS':configured(c.env)?'SINGLE_DESTINATION':'NOT_CONFIGURED',csrf:s.csrf,secure:secure(c),...(multiCapabilities(c.env).featureEnabled?{multiNavigation:multiCapabilities(c.env)}:{}),message:waypointsEnabled(c.env)?'전송 후 차량 화면에서 방문 순서와 경로 안내를 확인하세요.':'단일 목적지 GPS 전송 후 차량 화면에서 경로 안내를 확인하세요.'});
 });
 // Every authenticated operation is serialized and saved, including error transitions.
 tesla.use('*',async(c,next)=>{
@@ -91,11 +92,14 @@ tesla.use('*',async(c,next)=>{
 function lease(c:Context){return c.get('lease' as never) as Lease;}
 mountTeslaMulti(tesla,{lease,selected,outcome});
 // mountTeslaGpsTrial(tesla,lease,selected,selectedVehicleName);
-mountWaypointsTrial(tesla,lease,selected,selectedVehicleName);
+mountWaypoints(tesla,lease,selected,selectedVehicleName,'WAYPOINTS_TRIAL');
+mountWaypoints(tesla,lease,selected,selectedVehicleName,'WAYPOINTS');
 tesla.post('/authorize',async c=>{
   const l=lease(c),s=l.data,uri=callbackUri(c.env);
   const returnTo=c.req.query('returnTo');
-  const target=returnTo==='check'?'tesla-check.html':returnTo==='waypoints'&&waypointsTrialEnabled(c.env)?'tesla-waypoints-trial.html':'';
+  const target=returnTo==='check'?'tesla-check.html':
+    returnTo==='waypoints'&&waypointsTrialEnabled(c.env)?'tesla-waypoints-trial.html':
+    returnTo==='waypoints-production'&&waypointsEnabled(c.env)?'tesla-waypoints.html':'';
   // Host-only cookies cannot follow a login from a preview host to production.
   if(new URL(c.req.url).origin!==new URL(uri).origin){
     return c.json({url:new URL(target,c.env.FRONTEND_URL).href});

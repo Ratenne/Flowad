@@ -83,7 +83,7 @@ export interface WaypointsTrial {
   observation?:import('./tesla-waypoints-trial').TrialObservation;
 }
 export interface Plan {
-  mode?: 'MULTI_STOP'|'GPS_TRIAL'|'WAYPOINTS_TRIAL';
+  mode?: 'MULTI_STOP'|'GPS_TRIAL'|'WAYPOINTS_TRIAL'|'WAYPOINTS';
   waypointsTrial?:WaypointsTrial;
   gpsTrial?: {
     courseId:string; courseName:string; vehicleName:string;

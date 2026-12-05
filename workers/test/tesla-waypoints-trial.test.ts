@@ -269,3 +269,31 @@ it('does not verify an Ok response with no routes',async()=>{
  expect(await a.trial('road-check',{placeIds:realIds})).toMatchObject({
   roadResults:realIds.map(id=>({id,roadAccess:'OSRM_INVALID_ROAD_RESPONSE',roadAccessStatus:'NOT_VERIFIED'}))});
 });
+
+it('uses the same WAYPOINTS approval flow on the regular surface with the trial disabled',async()=>{
+ const fn=routeFixture(()=>{throw Error('unexpected road call');},()=>{throw Error('unexpected nearest call');});
+ const a=await session({TESLA_WAYPOINTS_TRIAL_ENABLED:'false',TESLA_WAYPOINTS_TRIAL_ACCESS_CODE:undefined,ROAD_ROUTING_URL:undefined});
+ const route='navigation/waypoints/';
+ const post=async(action:string,body:unknown={})=>await(await a.post(route+action,body)).json();
+ expect(await(await call('/api/tesla/status',undefined,{headers:a.headers,env:a.env})).json())
+  .toMatchObject({waypointsAvailable:true,navigation:'WAYPOINTS'});
+ expect(await a.trial('status')).toEqual({error:'WAYPOINTS_TRIAL_DISABLED'});
+ expect((await call('/api/tesla/'+route+'verify',{placeId:realIds[0]},{env:a.env,headers:{Cookie:a.headers.Cookie}})).status).toBe(403);
+ for(const placeId of realIds)expect(await post('verify',{placeId})).toMatchObject({place:{placeIdValidation:'VERIFIED'}});
+ const dry=await post('dry-run',{placeIds:realIds}) as {planId:string;dryRun:{approval:string}};
+ expect(dry).toMatchObject({mode:'WAYPOINTS',canSend:true,attemptedCommands:0,commandCount:1,
+  wireRequests:[{command:'navigation_waypoints_request',body:{waypoints:realIds.map(id=>'refId:'+id).join(',')}}]});
+ expect(fn.mock.calls.map(([url])=>String(url))).toEqual([expect.stringContaining('/places/'),expect.stringContaining('/places/')]);
+ const approve={planId:dry.planId,approval:dry.dryRun.approval,parked:true,acceptRouteReplacement:true};
+ expect(await post('send',{...approve,parked:false})).toEqual({error:'INVALID_REQUEST'});
+ expect(commandCalls(fn)).toHaveLength(0);
+ expect(await post('send',approve)).toMatchObject({apiStatus:'ACCEPTED',vehicleConfirmation:'VEHICLE_NOT_CONFIRMED'});
+ expect(commandCalls(fn)).toEqual([[expect.stringContaining('/command/navigation_waypoints_request'),
+  expect.objectContaining({body:JSON.stringify({waypoints:realIds.map(id=>'refId:'+id).join(',')})})]]);
+});
+
+it('cannot use a trial plan ID or approval from the regular surface',async()=>{
+ const fn=setupUpstream(),a=await prepared();
+ expect(await(await a.post('navigation/waypoints/send',a.approval)).json()).toEqual({error:'PLAN_EXPIRED'});
+ expect(commandCalls(fn)).toHaveLength(0);
+});

@@ -1,6 +1,8 @@
 import {startTeslaLogin} from './tesla-login.js';
 
 const $=id=>document.getElementById(id);
+const isTrial=/\/tesla-waypoints-trial(?:\.html)?$/.test(location.pathname);
+const apiSurface=isTrial?'navigation/waypoints-trial/':'navigation/waypoints/';
 const actions={
  AUTO_GUIDANCE:'전체 경유지가 등록되고 길 안내 자동 시작', START_REQUIRED:'전체 경유지 표시 후 시작 버튼 필요',
  REGISTRATION_REQUIRED:'전체 경유지 표시 후 등록 확인 필요', PARTIAL_WAYPOINTS:'일부 경유지만 표시',
@@ -9,9 +11,10 @@ const actions={
 };
 const statuses={NOT_SENT:'명령 미전송',ACCEPTED:'명령 수락',REJECTED:'명령 거절',RESULT_UNKNOWN:'명령 결과 불명확',API_ERROR:'API 또는 네트워크 오류'};
 const errors={
+ WAYPOINTS_DISABLED:'현재 환경에서 Tesla 경유지 전송을 사용할 수 없습니다.',
  WAYPOINTS_TRIAL_DISABLED:'이 환경에서 WAYPOINTS 시험이 꺼져 있습니다.',
  WAYPOINTS_TRIAL_ACCESS_DENIED:'접근 코드를 확인하세요.',
- WAYPOINTS_TRIAL_RESET_REQUIRED:'결과를 기록하거나 복사한 뒤 시험을 초기화하세요.',
+ WAYPOINTS_TRIAL_RESET_REQUIRED:'이전 결과를 확인한 뒤 새 전송을 준비하세요.',
  WAYPOINTS_TRIAL_REVIEW_REQUIRED:'차량 화면 결과를 확인한 뒤 초기화하세요.',
  WAYPOINTS_TRIAL_APPROVAL_REQUIRED:'표시된 요청으로 다시 Dry Run을 실행하세요.',
  WAYPOINTS_SERIALIZATION_FAILED:'WAYPOINTS 요청 JSON 생성에 실패했습니다.',
@@ -65,7 +68,7 @@ async function api(path,data,signal){
  }
  return response.status===204?null:response.json();
 }
-const trial=(action,data={})=>api('navigation/waypoints-trial/'+action,{...data,accessCode});
+const waypointApi=(action,data={})=>api(apiSurface+action,isTrial?{...data,accessCode}:data);
 const status=text=>{$('status').textContent=text;};
 function invalidate(){
  preview=null;
@@ -105,7 +108,7 @@ function render(){
  $('saved').replaceChildren(...saved.filter(p=>!draft.some(d=>d.id===p.id)).map(p=>new Option(p.name||p.id,p.id)));
  $('reuse').hidden=!$('saved').options.length;
  for(const id of ['verify','search','reuse'])for(const control of $(id).elements)control.disabled=busy||locked;
- for(const button of $('searchResults').querySelectorAll('button'))button.disabled=busy||locked;
+ for(const list of ['searchResults','courseSearchButtons'])for(const button of $(list).querySelectorAll('button'))button.disabled=busy||locked;
  $('dry').disabled=busy||locked||draft.length<2;
  $('roadCheck').disabled=busy||locked||draft.length<2;
  $('send').disabled=!canSend();
@@ -134,19 +137,26 @@ async function refreshConnection(){
  const r=await fetch('./api/tesla/status',{cache:'no-store'});
  if(!r.ok)throw Error('STATUS_UNAVAILABLE');
  const d=await r.json();csrf=d.csrf;
- if(!d.waypointsTrialAvailable){status(message('WAYPOINTS_TRIAL_DISABLED'));return;}
+ if(isTrial?!d.waypointsTrialAvailable:!d.waypointsAvailable){
+  status(message(isTrial?'WAYPOINTS_TRIAL_DISABLED':'WAYPOINTS_DISABLED'));return;
+ }
  const connected=d.connection==='CONNECTED';
  $('connection').hidden=false;
  $('authorize').hidden=connected&&d.commandsGranted;
  $('list').hidden=!connected;
- $('unlock').hidden=!(d.commandsGranted&&d.selectedVehicle);
- $('vehicleName').textContent=d.selectedVehicle?'현재 차량 · '+d.vehicleName:'검증 차량을 선택하세요.';
- status(d.commandsGranted&&d.selectedVehicle?'검증 접근 코드를 입력하세요.':'Tesla 내비 권한을 연결하고 차량을 선택하세요.');
+ const ready=d.commandsGranted&&d.selectedVehicle;
+ $('unlock').hidden=!isTrial||!ready;
+ $('refreshWaypoints').hidden=isTrial||!ready;
+ $('vehicleName').textContent=d.selectedVehicle?'현재 차량 · '+d.vehicleName:'전송할 차량을 선택하세요.';
+ if(!isTrial&&ready){
+  readTrial(await waypointApi('status'));
+  status('방문 장소를 선택해 주세요.');
+ }else status(ready?'검증 접근 코드를 입력하세요.':'Tesla 내비 권한을 연결하고 차량을 선택하세요.');
 }
 function readTrial(result){
  saved=result.savedPlaces.map(withDetails);plan=result.plan;preview=plan;
  if(plan)draft=plan.requestedOrder.map(id=>saved.find(p=>p.id===id)??{id});
- if(!plan)$('observation').reset();
+ if(!plan)resetObservation();
  if(plan?.observation){
   const form=$('observation'),value=plan.observation;
   for(const input of form.elements){
@@ -168,7 +178,7 @@ async function add(id,{refreshDetails=false}={}){
  const index=draft.findIndex(p=>p.id===id);
  if(index<0&&draft.length>=16){status('시험 장소는 최대 16개입니다.');return;}
  invalidate();
- const result=await trial('verify',{placeId:id,...(refreshDetails?{refreshDetails}:{})});
+ const result=await waypointApi('verify',{placeId:id,...(refreshDetails?{refreshDetails}:{})});
  const place=withDetails(result.place);
  if(index<0)draft.push(place);else draft[index]=place;
  saved=[place,...saved.filter(p=>p.id!==id)];
@@ -181,7 +191,7 @@ for(const [value,label] of Object.entries(actions)){
  const row=element('label',''),check=Object.assign(document.createElement('input'),{type:'checkbox',name:'behaviors',value});
  row.append(check,' '+label);$('behaviors').append(row);
 }
-$('authorize').onclick=()=>startTeslaLogin($('authorize'),signal=>api('authorize?commands=true&returnTo=waypoints',undefined,signal),e=>status(message(e.message)));
+$('authorize').onclick=()=>startTeslaLogin($('authorize'),signal=>api('authorize?commands=true&returnTo='+(isTrial?'waypoints':'waypoints-production'),undefined,signal),e=>status(message(e.message)));
 $('list').onclick=()=>run(async()=>{
  const vehicles=await api('vehicles');
  $('vehicle').replaceChildren(...vehicles.map(v=>new Option(v.name+' · '+v.state,v.id)));
@@ -191,11 +201,12 @@ $('list').onclick=()=>run(async()=>{
 $('select').onclick=()=>run(async()=>{
  await api('select',{id:$('vehicle').value});plan=null;draft=[];invalidate();$('trial').hidden=true;
  await refreshConnection();
- if(accessCode&&!$('unlock').hidden){readTrial(await trial('status'));status('선택 차량을 갱신했습니다.');}
+ if(accessCode&&!$('unlock').hidden){readTrial(await waypointApi('status'));status('선택 차량을 갱신했습니다.');}
 });
+$('refreshWaypoints').onclick=()=>run(refreshConnection);
 form('unlock',async()=>{
  const entered=$('code').value;
- const result=await api('navigation/waypoints-trial/status',{accessCode:entered});
+ const result=await api(apiSurface+'status',{accessCode:entered});
  accessCode=entered;
  readTrial(result);status(result.liveEnabled?'WAYPOINTS 시험을 열었습니다.':'Dry Run 전용 환경입니다.');
 });
@@ -203,7 +214,7 @@ form('verify',async()=>{await add($('placeId').value.trim());$('placeId').value=
 form('reuse',async()=>add($('saved').value));
 form('search',async()=>{
  const query=$('query').value.trim();
- if(!searches.has(query))searches.set(query,(await trial('search',{query})).places.map(withDetails));
+ if(!searches.has(query))searches.set(query,(await waypointApi('search',{query})).places.map(withDetails));
  const matches=searches.get(query);
  $('searchResults').replaceChildren(...matches.map(place=>{
   const row=element('li',''),button=element('button',place.name+' 선택');
@@ -231,7 +242,7 @@ $('places').addEventListener('click',event=>{
  });
 });
 $('roadCheck').onclick=()=>run(async()=>{
- const result=await trial('road-check',{placeIds:draft.map(p=>p.id)});
+ const result=await waypointApi('road-check',{placeIds:draft.map(p=>p.id)});
  for(const place of result.roadResults.map(withDetails)){
   draft=draft.map(p=>p.id===place.id?place:p);
   saved=[place,...saved.filter(p=>p.id!==place.id)];
@@ -240,7 +251,7 @@ $('roadCheck').onclick=()=>run(async()=>{
  status('OSRM 도로 확인 결과를 방문 장소에 표시했습니다.');
 });
 $('dry').onclick=()=>run(async()=>{
- invalidate();const result=await trial('dry-run',{placeIds:draft.map(p=>p.id)});
+ invalidate();const result=await waypointApi('dry-run',{placeIds:draft.map(p=>p.id)});
  preview=result;plan=result.planId?result:null;
  status(result.planId?'Dry Run 완료. 실제 차량 명령 0회.':'Dry Run에서 전송을 차단했습니다.');
 });
@@ -251,7 +262,7 @@ $('send').onclick=()=>{
   const {planId,dryRun}=preview;
   needsRefresh=true;invalidate();
   try{
-   plan=await trial('send',{planId,approval:dryRun.approval,parked:true,acceptRouteReplacement:true});
+   plan=await waypointApi('send',{planId,approval:dryRun.approval,parked:true,acceptRouteReplacement:true});
    preview=plan;needsRefresh=false;status(statuses[plan.apiStatus]);
   }catch(e){
    status(message(e.message)+' · 상태를 갱신하고 차량 화면을 확인하세요.');
@@ -268,8 +279,8 @@ form('observation',async data=>{
   addActions:Number(data.get('addActions')),totalActions:Number(data.get('totalActions')),
   softwareVersion:data.get('softwareVersion'),memo:data.get('memo')
  };
- plan=await trial('report',{planId:plan.planId,observation:payload});
- preview=plan;$('consent').checked=false;status('실차 결과를 기록했습니다.');
+ plan=await waypointApi('report',{planId:plan.planId,observation:payload});
+ preview=plan;$('consent').checked=false;status('차량 화면에서 확인한 결과를 기록했습니다.');
 });
 $('copy').onclick=()=>run(async()=>{
  const {dryRun,roadResults, ...record}=plan??preview;
@@ -280,9 +291,42 @@ $('copy').onclick=()=>run(async()=>{
  catch{$('output').select();status('선택한 결과 JSON을 복사하세요.');}
 });
 $('reset').onclick=()=>run(async()=>{
- if(plan)await trial('reset',{planId:plan.planId,reviewed:$('review').checked});
- plan=null;draft=[];invalidate();$('observation').reset();$('review').checked=false;
+ if(plan)await waypointApi('reset',{planId:plan.planId,reviewed:$('review').checked});
+ plan=null;draft=[];invalidate();resetObservation();$('review').checked=false;
  $('output').value='';$('outputLabel').hidden=true;$('searchResults').replaceChildren();
- status('시험을 초기화했습니다. 검증한 장소는 다시 추가할 수 있습니다.');
+ status('새 방문 순서를 준비할 수 있습니다. 검증한 장소는 다시 추가할 수 있습니다.');
 });
+function resetObservation(){
+ $('observation').reset();
+ if(!isTrial)$('scenario').value='OTHER';
+}
+if(!isTrial){
+ document.title='Tesla 경유지 보내기 · Flowad';
+ $('heading').textContent='Tesla 경유지 보내기';
+ $('intro').textContent='Google 장소를 선택해 방문 순서대로 차량 내비에 보냅니다.';
+ $('recordTitle').textContent='차량 결과 확인';
+ $('report').textContent='차량에서 확인한 결과 기록';
+ $('copy').textContent='전송 결과 JSON 복사';
+ $('reset').textContent='새 전송 준비';
+ $('scenarioLabel').hidden=true;
+ resetObservation();
+ const initialQueries=new URLSearchParams(location.hash.slice(1)).getAll('stop').filter(q=>q.length>=2&&q.length<=150).slice(0,16);
+ let suggestions=initialQueries;
+ try{
+  const key='flowad-tesla-public-stop-searches';
+  if(initialQueries.length)sessionStorage.setItem(key,JSON.stringify(initialQueries));
+  else{
+   const savedQueries=JSON.parse(sessionStorage.getItem(key)??'[]');
+   if(Array.isArray(savedQueries))suggestions=savedQueries.filter(q=>typeof q==='string'&&q.length>=2&&q.length<=150).slice(0,16);
+  }
+  if(!initialQueries.length)sessionStorage.removeItem(key);
+ }catch{}
+ $('courseSuggestions').hidden=!suggestions.length;
+ $('courseSearchButtons').replaceChildren(...suggestions.map(query=>{
+  const button=element('button',query+' 검색');
+  button.type='button';
+  button.onclick=()=>{$('query').value=query;$('search').requestSubmit();};
+  return button;
+ }));
+}
 void run(refreshConnection);

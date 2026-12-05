@@ -36,6 +36,13 @@ let loads=0;const data=await(async()=>{globalThis.fetch=async url=>Response.json
 const loader=makeLatestTerrainLoader(()=>{loads++;return data;});await loader.select(local.id,local);await loader.select(local.id,local);assert.equal(loads,1);loader.evict(local.id,local);await loader.select(local.id,local);assert.equal(loads,2,'Only an explicit retry evicts a cached model');
 const none=connectionSection(local,'none',false);assert.doesNotMatch(none,/data-tesla-preview|data-native-route|data-detail-integration/);assert.match(none,/data-open-vehicle/);
 assert.doesNotMatch(connectionSection(local,'pleos',false),/data-native-route|data-tesla-preview/);assert.match(connectionSection(local,'pleos',true),/data-native-route/);
-assert.match(connectionSection(local,'tesla',false,true),/data-tesla-preview/);assert.match(connectionSection(local,'tesla',false,true),/목적지 한 곳 보내기/);assert.doesNotMatch(connectionSection(local,'tesla',false,false),/data-tesla-preview/);
+const tesla=connectionSection({...local,route:{points:[
+ {type:'ORIGIN',name:'개인 주소'},{type:'SCENIC_WAYPOINT',name:'공개 경유지',poiId:'osm:node:123'},
+ {type:'RETURN',name:'개인 복귀'},{type:'DESTINATION',name:'사용자 입력 목적지'}
+]}},'tesla',false,true);
+assert.match(tesla,/data-tesla-waypoints/);assert.match(tesla,/tesla-waypoints\.html#stop=/);
+assert.match(new URLSearchParams(tesla.match(/#([^"]+)/)[1]).get('stop'),/공개 경유지/);
+assert.doesNotMatch(tesla,/data-tesla-preview|개인 주소|개인 복귀|사용자 입력 목적지/);
+assert.match(connectionSection(local,'tesla',false,false),/Tesla 연결 및 경유지 선택/);
 assert.match(connectionSection(local,'other',false),/data-copy-stops/);assert.doesNotMatch(connectionSection(local,'other',false),/data-tesla-preview/);
 console.log('PASS: all-stop terrain framing and visit order, adaptive resolution, independent verification and geometry, DEM sharing/failure/retry, 2D sketches and manufacturer-neutral connection contracts.');

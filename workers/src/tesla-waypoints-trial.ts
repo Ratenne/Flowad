@@ -1,12 +1,12 @@
 import type {Context,Hono} from 'hono';
 import {z} from 'zod';
 import {lookupTrialPlace,placeId,searchTrialPlaces} from './google-places';
-import {osrmRequest} from './road-provider';
+import {checkTrialRoads,preserveRoadFailure,roadReviewAllowed} from './waypoints-road-access';
 import type {Lease} from './repository';
 import {configured,TeslaClient} from './tesla-client';
 import {commandAcceptance,maxNavigationStops,waypointNavigationCommand} from './tesla-navigation';
 import type {Bindings,Env,Plan,Session,TrialPlaceEvidence,WaypointsTrial} from './types';
-import {bytes,coordinate,distance,Failure,hash,httpsBase,now} from './utils';
+import {bytes,Failure,hash,now} from './utils';
 
 export const waypointsTrialActions=['status','search','verify','dry-run','send','report','reset'];
 const route='/navigation/waypoints-trial/';
@@ -43,31 +43,29 @@ async function requireTester(env:Env,accessCode:string){
  if(!await crypto.subtle.verify('HMAC',key,await crypto.subtle.sign('HMAC',submittedKey,challenge),challenge))
   throw new Failure('WAYPOINTS_TRIAL_ACCESS_DENIED',403);
 }
-const accessResponse=z.object({code:z.literal('Ok'),waypoints:z.tuple([z.object({
- location:z.tuple([z.number(),z.number()]),distance:z.number().min(0).max(100)
-})])});
-async function checkRoadAccess(place:TrialPlaceEvidence,env:Env){
- if(!env.ROAD_ROUTING_URL)throw new Failure('ROAD_ROUTE_REQUIRED',503);
- const url=new URL(env.ROAD_ROUTING_URL),base=url.protocol==='http:'&&['localhost','127.0.0.1'].includes(url.hostname)?url.origin:httpsBase(url.href);
- const {longitude,latitude}=place.location;
- const raw=await osrmRequest(env,`${base}/nearest/v1/driving/${longitude},${latitude}?number=1&radiuses=100&generate_hints=false`,undefined,5000,16000);
- if(raw.status===429)throw new Failure('ROAD_PROVIDER_RATE_LIMIT',503,raw.retryAfterSeconds??30);
- if(raw.status!==200&&(raw.data as {code?:string}|null)?.code!=='NoSegment')throw new Failure('ROAD_ACCESS_UNAVAILABLE',503);
- const match=accessResponse.safeParse(raw.data);
- if(!match.success)throw new Failure('ROAD_ACCESS_NOT_VERIFIED');
- const snap=match.data.waypoints[0];
- const location=coordinate.parse({longitude:snap.location[0],latitude:snap.location[1]});
- if(distance(latitude,longitude,location.latitude,location.longitude)>.101)throw new Failure('ROAD_ACCESS_NOT_VERIFIED');
- return {location,meters:snap.distance};
-}
 const freshPlaces=(s:Session)=>(s.trialPlaces??[]).filter(place=>place.expires>now());
-function savePlace(s:Session,{id,location,expires,access}:TrialPlaceEvidence){
- // Store only the ID, bounded coordinates and OSRM evidence. Google display
- // metadata is returned for the current interaction and never stored in D1.
- s.trialPlaces=[{id,location,expires,access},...freshPlaces(s).filter(previous=>previous.id!==id)].slice(0,50);
+function savePlace(s:Session,{id,location,expires,access,roadIssue,nearestUnsupported}:TrialPlaceEvidence){
+ // Store only the ID, bounded coordinates and OSRM evidence in D1.
+ s.trialPlaces=[{id,location,expires,access,roadIssue,nearestUnsupported},...freshPlaces(s).filter(previous=>previous.id!==id)].slice(0,50);
 }
 function placeView<T extends TrialPlaceEvidence>(place:T){
- return {...place,placeIdValidation:'VERIFIED',roadAccess:place.access?'OSRM_DRIVING_ROAD_WITHIN_100M':'NOT_VERIFIED'};
+ const roadAccess=place.access?.method==='ROUTE'?'OSRM_ROUTE_DRIVING_ROAD_WITHIN_100M':
+  place.access?'OSRM_DRIVING_ROAD_WITHIN_100M':place.roadIssue??'NOT_VERIFIED';
+ return {...place,placeIdValidation:'VERIFIED',roadAccess,roadAccessStatus:place.access?'VERIFIED':
+  ['ROAD_ACCESS_NO_SEGMENT','ROAD_ACCESS_SNAP_TOO_FAR'].includes(roadAccess)?'BLOCKED':'NOT_VERIFIED'};
+}
+function roadPolicy(places:(TrialPlaceEvidence|undefined)[]){
+ const manualReviewRequired=places.some(place=>!place?.access&&roadReviewAllowed(place?.roadIssue));
+ const roadBlocked=places.some(place=>!place?.access&&!roadReviewAllowed(place?.roadIssue));
+ return {manualReviewRequired,roadBlocked};
+}
+function evidenceHash(places:(TrialPlaceEvidence|undefined)[]){
+ return hash(JSON.stringify(places.map(p=>p?[p.id,p.location.latitude,p.location.longitude,p.access??p.roadIssue??null]:null)));
+}
+async function assessRoads(env:Env,s:Session,places:TrialPlaceEvidence[]){
+ const previous=places.map(p=>({...p}));
+ await checkTrialRoads(places,env,freshPlaces(s).some(p=>p.nearestUnsupported));
+ places.forEach((p,i)=>{preserveRoadFailure(previous[i],p);savePlace(s,p);});
 }
 function apiStatus(p:TrialPlan){
  if(p.status==='SENDING'||(p.attempted&&['COMMAND_TIMEOUT','COMMAND_RESULT_UNKNOWN','SESSION_BUSY'].includes(p.error??'')))return 'RESULT_UNKNOWN';
@@ -79,18 +77,24 @@ function view(p:TrialPlan,s:Session,env:Env){
  const trial=p.waypointsTrial,places=freshPlaces(s);
  const selectedPlaces=trial.placeIds.map(id=>places.find(place=>place.id===id));
  const currentVerifiedCount=selectedPlaces.filter(Boolean).length;
+ const {manualReviewRequired,roadBlocked}=roadPolicy(selectedPlaces);
  const blockers=[
   ...(!liveEnabled(env)?['MULTI_STOP_SEND_DISABLED']:[]),
   ...(p.expires<=now()?['PLAN_EXPIRED']:[]),
   ...(p.status!=='NOT_SENT'||trial.observation?['DUPLICATE_OR_UNCONFIRMED_COMMAND']:[]),
-  ...(selectedPlaces.some(place=>!place?.access)?['ROAD_ACCESS_NOT_VERIFIED']:[]),
-  ...(!trial.dryRunApproval?['DRY_RUN_REQUIRED']:[])
+  ...(roadBlocked?['ROAD_ACCESS_NOT_VERIFIED']:[]),
+  ...(!trial.dryRunApproval||!trial.roadEvidenceHash?['DRY_RUN_REQUIRED']:[])
  ];
+ const wire=waypointNavigationCommand(trial.placeIds);
  return {planId:p.id,strategy:'WAYPOINTS',command,vehicleName:trial.vehicleName,
+  stopCount:trial.placeIds.length,commandCount:1,schemaValidated:true,wireRequests:[wire],fulfillsSingleRequestGoal:true,
+  manualReviewRequired,canSendWithManualReview:manualReviewRequired&&blockers.length===0,
+  roadResults:selectedPlaces.flatMap(place=>place?[placeView(place)]:[]),roadAccessConfirmation:trial.roadAccessConfirmation,
   requestedOrder:trial.placeIds,placeCount:trial.placeIds.length,verifiedCount:trial.placeIds.length,currentVerifiedCount,
   dryRun:trial.dryRunApproval?{status:'DRY_RUN_VALIDATED',schemaValidated:true,plannedCommandCount:1,
-   ...waypointNavigationCommand(trial.placeIds),approval:trial.dryRunApproval}:null,
-  expiresAt:p.expires,canSend:blockers.length===0,blockers,pending:p.pending,apiStatus:apiStatus(p),
+   ...wire,approval:trial.dryRunApproval}:null,
+  expiresAt:p.expires,canSend:blockers.length===0&&!manualReviewRequired,
+  blockers:[...blockers,...(manualReviewRequired?['ROAD_ACCESS_USER_REVIEW_REQUIRED']:[])],pending:p.pending,apiStatus:apiStatus(p),
   attemptedCommands:p.attempted,diagnostics:trial.diagnostics,error:p.error,
   failureStage:p.error?(p.attempted?'TESLA_COMMAND':'VEHICLE_PREFLIGHT'):undefined,
   vehicleConfirmation:trial.observation?'USER_REPORTED':'VEHICLE_NOT_CONFIRMED',observation:trial.observation,
@@ -101,7 +105,7 @@ function audit(p:TrialPlan,s:Session,env:Env){
  const result=view(p,s,env);
  console.info(JSON.stringify({event:'tesla_waypoints_trial',planId:p.id,strategy:result.strategy,command,
   attemptedCommands:p.attempted,placeCount:result.placeCount,verifiedCount:result.verifiedCount,
-  schemaValidated:!!result.dryRun,apiStatus:result.apiStatus,error:p.error,failureStage:result.failureStage,...result.diagnostics,
+  schemaValidated:!!result.dryRun,manualReviewRequired:result.manualReviewRequired,roadAccessConfirmation:result.roadAccessConfirmation,apiStatus:result.apiStatus,error:p.error,failureStage:result.failureStage,...result.diagnostics,
   transport:result.transport,vehicleConfirmation:result.vehicleConfirmation}));
 }
 export function mountWaypointsTrial(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:(s:Session)=>string,label:(s:Session,id:string)=>string){
@@ -122,7 +126,7 @@ export function mountWaypointsTrial(tesla:Hono<Bindings>,lease:(c:C)=>Lease,sele
   return p as TrialPlan;
  }
  operation('status',{},async(c,{data:s},vehicle)=>({
-  vehicleName:label(s,vehicle),savedPlaces:freshPlaces(s).filter(p=>p.access).map(placeView),liveEnabled:liveEnabled(c.env),
+  vehicleName:label(s,vehicle),savedPlaces:freshPlaces(s).map(placeView),liveEnabled:liveEnabled(c.env),
   plan:s.plan?.mode==='WAYPOINTS_TRIAL'&&s.plan.vehicle===vehicle?view(s.plan as TrialPlan,s,c.env):null
  }));
  operation('search',{query:z.string().trim().min(2).max(150)},async(c,{data:s},_vehicle,{query})=>{
@@ -132,51 +136,62 @@ export function mountWaypointsTrial(tesla:Hono<Bindings>,lease:(c:C)=>Lease,sele
  });
  operation('verify',{placeId,refreshDetails:z.boolean().optional()},async(c,{data:s},_vehicle,input)=>{
   const saved=freshPlaces(s).find(p=>p.id===input.placeId);
-  const place=saved&&!input.refreshDetails?saved:await lookupTrialPlace(input.placeId,c.env);
-  if(saved?.location.latitude===place.location.latitude&&saved.location.longitude===place.location.longitude)
+  const place=saved&&!input.refreshDetails?saved:await lookupTrialPlace(input.placeId,c.env).catch(error=>{
+   if(error instanceof Failure&&['GOOGLE_PLACE_NOT_FOUND','GOOGLE_PLACE_NOT_USABLE'].includes(error.code))
+    s.trialPlaces=freshPlaces(s).filter(previous=>previous.id!==input.placeId);
+   throw error;
+  });
+  if(saved?.location.latitude===place.location.latitude&&saved.location.longitude===place.location.longitude){
    place.access=saved.access;
-  if(!place.access){
-   try{place.access=await checkRoadAccess(place,c.env);}
-   catch(e){
-    savePlace(s,place);
-    return {place:{...placeView(place),roadAccess:e instanceof Failure?e.code:'ROAD_ACCESS_UNAVAILABLE'}};
-   }
+   place.roadIssue=saved.roadIssue;
+   place.nearestUnsupported=saved.nearestUnsupported;
   }
-  savePlace(s,place);
+  if(!place.access)await assessRoads(c.env,s,[place]);
+  else savePlace(s,place);
   return {place:placeView(place)};
  });
  operation('dry-run',{placeIds},async(c,{data:s},vehicle,input)=>{
   if(s.plan?.pending)throw new Failure('DUPLICATE_OR_UNCONFIRMED_COMMAND',409);
   if(s.plan?.mode==='WAYPOINTS_TRIAL'&&(s.plan.status!=='NOT_SENT'||s.plan.waypointsTrial?.observation))throw new Failure('WAYPOINTS_TRIAL_RESET_REQUIRED',409);
   const places=freshPlaces(s),matches=input.placeIds.map(id=>places.find(place=>place.id===id));
-  const verifiedCount=matches.filter(Boolean).length,blockers=[
-   ...(verifiedCount!==input.placeIds.length?['GOOGLE_PLACE_IDS_REQUIRED']:[]),
-   ...(matches.some(place=>place&&!place.access)?['ROAD_ACCESS_NOT_VERIFIED']:[])
-  ];
+  const verified=matches.filter((place):place is TrialPlaceEvidence=>!!place);
+  const verifiedCount=verified.length;
+  const allVerified=verifiedCount===input.placeIds.length;
+  if(allVerified)await assessRoads(c.env,s,verified);
+  const {roadBlocked}=roadPolicy(matches);
+  const blockers=!allVerified?['GOOGLE_PLACE_IDS_REQUIRED']:roadBlocked?['ROAD_ACCESS_NOT_VERIFIED']:[];
   const id=crypto.randomUUID();
   if(blockers.length){
    if(s.plan?.mode==='WAYPOINTS_TRIAL')delete s.plan;
    const result={status:'DRY_RUN_BLOCKED',testPlanId:id,strategy:'WAYPOINTS',command,placeCount:input.placeIds.length,
-    verifiedCount,attemptedCommands:0,schemaValidated:false,apiStatus:'NOT_SENT',canSend:false,blockers,
+    verifiedCount,attemptedCommands:0,stopCount:input.placeIds.length,commandCount:0,schemaValidated:false,
+    wireRequests:[],fulfillsSingleRequestGoal:false,apiStatus:'NOT_SENT',canSend:false,blockers,
+    roadResults:verified.map(placeView),
     failureStage:verifiedCount!==input.placeIds.length?'GOOGLE_PLACE_VALIDATION':'ROAD_ACCESS_VALIDATION'};
-   if(c.env.SAFE_UPSTREAM_DIAGNOSTICS==='true')console.info(JSON.stringify({event:'tesla_waypoints_trial',...result}));
+   if(c.env.SAFE_UPSTREAM_DIAGNOSTICS==='true')console.info(JSON.stringify({event:'tesla_waypoints_trial',
+    testPlanId:id,command,stopCount:result.stopCount,verifiedCount,failureStage:result.failureStage,blockers}));
    return result;
   }
-  const wire=waypointNavigationCommand(input.placeIds);
+  const wire=waypointNavigationCommand(input.placeIds),roadEvidenceHash=await evidenceHash(matches);
   const p:TrialPlan={id,mode:'WAYPOINTS_TRIAL',vehicle,expires:Math.min(now()+300,...matches.map(p=>p!.expires)),
    stops:[],attempted:0,status:'NOT_SENT',vehicleStatus:'VEHICLE_NOT_CONFIRMED',pending:false,
-   waypointsTrial:{placeIds:input.placeIds,vehicleName:label(s,vehicle),dryRunApproval:await hash(JSON.stringify([id,vehicle,wire]))}};
+   waypointsTrial:{placeIds:input.placeIds,vehicleName:label(s,vehicle),roadEvidenceHash,dryRunApproval:await hash(JSON.stringify([id,vehicle,wire,roadEvidenceHash]))}};
   s.plan=p;
   audit(p,s,c.env);
   return view(p,s,c.env);
  });
- operation('send',{...planInput.shape,approval:z.string().min(1).max(100),parked:z.literal(true),acceptRouteReplacement:z.literal(true)},async(c,l,vehicle,input)=>{
+ operation('send',{...planInput.shape,approval:z.string().min(1).max(100),parked:z.literal(true),acceptRouteReplacement:z.literal(true),confirmUnverifiedRoadAccess:z.boolean().optional()},async(c,l,vehicle,input)=>{
   const s=l.data,p=find(s,input.planId,vehicle),t=p.waypointsTrial;
   if(!liveEnabled(c.env))throw new Failure('MULTI_STOP_SEND_DISABLED',403);
   if(p.expires<=now())throw new Failure('PLAN_EXPIRED');
   if(p.status!=='NOT_SENT'||p.pending||t.observation)throw new Failure('DUPLICATE_OR_UNCONFIRMED_COMMAND',409);
-  if(t.placeIds.some(id=>!freshPlaces(s).some(place=>place.id===id&&place.access)))throw new Failure('ROAD_ACCESS_NOT_VERIFIED');
+  const places=freshPlaces(s),matches=t.placeIds.map(id=>places.find(place=>place.id===id));
+  if(matches.some(place=>!place))throw new Failure('GOOGLE_PLACE_IDS_REQUIRED');
+  const {manualReviewRequired,roadBlocked}=roadPolicy(matches);
+  if(roadBlocked)throw new Failure('ROAD_ACCESS_NOT_VERIFIED');
+  if(!t.roadEvidenceHash||t.roadEvidenceHash!==await evidenceHash(matches))throw new Failure('DRY_RUN_REQUIRED',409);
   if(t.dryRunApproval!==input.approval)throw new Failure('WAYPOINTS_TRIAL_APPROVAL_REQUIRED',403);
+  if(manualReviewRequired&&!input.confirmUnverifiedRoadAccess)throw new Failure('ROAD_ACCESS_USER_REVIEW_REQUIRED',403);
   const client=new TeslaClient(c.env,l),path='/api/1/vehicles/'+encodeURIComponent(s.vehicles[vehicle]);
   let sentAt:number|undefined;
   const diagnostics:NonNullable<WaypointsTrial['diagnostics']>={httpStatus:null,result:null,reason:null,elapsedMs:null};
@@ -188,6 +203,7 @@ export function mountWaypointsTrial(tesla:Hono<Bindings>,lease:(c:C)=>Lease,sele
    const result=await client.waypointsTrialCommand(path,t.placeIds,data=>Object.assign(diagnostics,data),async()=>{
     if(p.expires<=now())throw new Failure('PLAN_EXPIRED');
     if(s.selected!==vehicle||!Object.hasOwn(s.vehicles,vehicle))throw new Failure('NO_VEHICLE_SELECTED');
+    if(manualReviewRequired)t.roadAccessConfirmation='USER_REPORTED';
     p.status='SENDING';p.attempted=1;p.pending=true;p.error='COMMAND_RESULT_UNKNOWN';
     await l.save();
     sentAt=Date.now();

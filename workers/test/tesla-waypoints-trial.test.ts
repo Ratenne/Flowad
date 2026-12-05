@@ -64,7 +64,6 @@ it('validates Google identities, reuses Text Search details and road evidence, a
  expect(await a.trial('verify',{placeId:'mock_id_missing'})).toEqual({error:'GOOGLE_PLACE_NOT_FOUND'});
  expect(await a.trial('dry-run',{placeIds:[ids[0],ids[0]]})).toEqual({error:'INVALID_REQUEST'});
  expect(await a.trial('search',{query:'공개 장소'})).toMatchObject({places:[{id:ids[0]},{id:ids[1],types:['street_address']},{id:ids[2]}]});
- expect(await a.trial('dry-run',{placeIds:ids})).toMatchObject({status:'DRY_RUN_BLOCKED',verifiedCount:3,blockers:['ROAD_ACCESS_NOT_VERIFIED']});
  expect(await a.trial('dry-run',{placeIds:[ids[0],'mock_id_missing']})).toMatchObject({status:'DRY_RUN_BLOCKED',verifiedCount:1,canSend:false});
  for(let i=0;i<2;i++)expect(await a.trial('verify',{placeId:ids[1]})).toMatchObject({place:{id:ids[1],
   access:{location:coord,meters:0},roadAccess:'OSRM_DRIVING_ROAD_WITHIN_100M'}});
@@ -72,7 +71,10 @@ it('validates Google identities, reuses Text Search details and road evidence, a
   expect.stringContaining('/places/mock_id_missing'),expect.stringContaining('/places:searchText'),expect.stringContaining('/nearest/')
  ]);
  const status=await a.trial('status') as {savedPlaces:unknown[]};
- expect(status).toMatchObject({savedPlaces:[{id:ids[1]}]});
+ expect(status.savedPlaces).toEqual(expect.arrayContaining([
+  expect.objectContaining({id:ids[1],roadAccessStatus:'VERIFIED'}),
+  expect.objectContaining({id:ids[0],placeIdValidation:'VERIFIED',roadAccessStatus:'NOT_VERIFIED'})
+ ]));
  expect(status.savedPlaces[0]).not.toHaveProperty('address');
  expect(status.savedPlaces[0]).not.toHaveProperty('name');
 });
@@ -135,4 +137,131 @@ it.each([
   expect(commandCalls(fn)[0][0]).toBe('https://proxy.test/api/1/vehicles/TEST-VIN/command/navigation_waypoints_request');
   expect(JSON.stringify(log.mock.calls)).not.toMatch(/TEST-VIN|mock_place_id|test-access|공개 주소/);
  }finally{log.mockRestore();}
+});
+
+const realPlaces=[
+ {id:'ChIJ-YkwTeuifDURjYmxWXJ0g9w',displayName:{text:'세종문화회관'},location:{latitude:37.5725254,longitude:126.9756429}},
+ {id:'ChIJ8xRYr29FezUR3AtFqx2pIlw',displayName:{text:'동대문디자인플라자'},location:{latitude:37.5665256,longitude:127.0092236}},
+ {id:'mock_third_place_id',displayName:{text:'시험 장소'},location:{latitude:37.51,longitude:127.1}}
+];
+const realIds=realPlaces.slice(0,2).map(p=>p.id);
+const snaps=[
+ {location:[126.975622,37.572986],distance:51.199293402},
+ {location:[127.008466,37.566882],distance:77.747985386}
+];
+const routed=()=>json({code:'Ok',waypoints:snaps,routes:[{legs:[{distance:4467.8,duration:383.4}]}]});
+function routeFixture(routeResponse:(url:string)=>Response,nearestResponse=()=>json({detail:'Not Found'},404)){
+ return external(url=>{
+  if(url.includes('/v1/places/'))return json(realPlaces.find(p=>p.id===new URL(url).pathname.split('/').at(-1)));
+  if(url.includes('/nearest/'))return nearestResponse();
+  if(url.includes('/route/'))return routeResponse(url);
+  if(url.includes('/command/'))return accepted();
+  if(url.includes('/vehicles/'))return online();
+  throw Error('unexpected upstream');
+ });
+}
+async function verifyIds(a:Awaited<ReturnType<typeof session>>,ids=realIds){
+ for(const placeId of ids)expect(await a.trial('verify',{placeId})).toMatchObject({place:{id:placeId,placeIdValidation:'VERIFIED'}});
+}
+
+it('falls back from the production-shaped nearest 404 to one ordered route for the two exact Google coordinates',async()=>{
+ const fn=routeFixture(url=>{
+  expect(new URL(url).pathname).toBe('/route/v1/driving/126.9756429,37.5725254;127.0092236,37.5665256');
+  expect(new URL(url).searchParams.get('radiuses')).toBe('100;100');
+  return routed();
+ });
+ const a=await session();
+ expect(await a.trial('verify',{placeId:realIds[0]})).toMatchObject({place:{
+  placeIdValidation:'VERIFIED',roadAccess:'OSRM_NEAREST_UNSUPPORTED',roadAccessStatus:'NOT_VERIFIED'
+ }});
+ await verifyIds(a,realIds.slice(1));
+ const dry=await a.trial('dry-run',{placeIds:realIds});
+ expect(dry).toMatchObject({strategy:'WAYPOINTS',command:'navigation_waypoints_request',stopCount:2,commandCount:1,
+  schemaValidated:true,fulfillsSingleRequestGoal:true,canSend:true,attemptedCommands:0,
+  wireRequests:[{command:'navigation_waypoints_request',body:{waypoints:'refId:ChIJ-YkwTeuifDURjYmxWXJ0g9w,refId:ChIJ8xRYr29FezUR3AtFqx2pIlw'}}],
+  roadResults:realPlaces.slice(0,2).map((p,i)=>({id:p.id,location:p.location,roadAccessStatus:'VERIFIED',
+   roadAccess:'OSRM_ROUTE_DRIVING_ROAD_WITHIN_100M',access:{method:'ROUTE',meters:snaps[i].distance}}))
+ });
+ expect(fn.mock.calls.map(([url])=>String(url))).toEqual([
+  expect.stringContaining('/places/'),expect.stringContaining('/nearest/'),
+  expect.stringContaining('/places/'),expect.stringContaining('/route/')
+ ]);
+ expect(commandCalls(fn)).toHaveLength(0);
+});
+
+it('blocks a route snap beyond 100m and keeps the other waypoint verified',async()=>{
+ const fn=routeFixture(()=>json({code:'Ok',waypoints:[snaps[0],{location:[127.007,37.566882],distance:201}],routes:[{legs:[{distance:4500,duration:380}]}]}));
+ const a=await session();await verifyIds(a);
+ expect(await a.trial('dry-run',{placeIds:realIds})).toMatchObject({status:'DRY_RUN_BLOCKED',canSend:false,
+  roadResults:[{roadAccessStatus:'VERIFIED'},{roadAccess:'ROAD_ACCESS_SNAP_TOO_FAR',roadAccessStatus:'BLOCKED'}]});
+ expect(commandCalls(fn)).toHaveLength(0);
+});
+
+it('keeps the remaining places verifiable after an indexed route NoSegment',async()=>{
+ const fn=routeFixture(url=>new URL(url).pathname.includes('127.1,37.51')?
+  json({code:'NoSegment',message:'Could not find a matching segment for coordinate 2'},400):routed());
+ const a=await session(),ids=realPlaces.map(p=>p.id);await verifyIds(a,ids);
+ expect(await a.trial('dry-run',{placeIds:ids})).toMatchObject({status:'DRY_RUN_BLOCKED',canSend:false,
+  roadResults:[{roadAccessStatus:'VERIFIED'},{roadAccessStatus:'VERIFIED'},{roadAccess:'ROAD_ACCESS_NO_SEGMENT',roadAccessStatus:'BLOCKED'}]});
+ expect(fn.mock.calls.filter(([url])=>String(url).includes('/route/'))).toHaveLength(2);
+});
+
+it('distinguishes an unconnected pair from an unavailable provider and denies an override',async()=>{
+ const a=await session();
+ routeFixture(()=>json({code:'NoRoute'},400));
+ await verifyIds(a);
+ expect(await a.trial('dry-run',{placeIds:realIds})).toMatchObject({status:'DRY_RUN_BLOCKED',canSend:false,
+  roadResults:realIds.map(id=>({id,roadAccess:'ROAD_ACCESS_CONNECTION_UNCONFIRMED',roadAccessStatus:'NOT_VERIFIED'}))});
+});
+
+it.each(['nearest outage','route outage','route missing'])('requires explicit extra approval for %s and reuses Google evidence',async kind=>{
+ const fn=routeFixture(()=>json({},kind==='route missing'?404:503),()=>kind==='nearest outage'?json({},503):json({},404));
+ const a=await session();await verifyIds(a);
+ const dry=await a.trial('dry-run',{placeIds:realIds}) as {planId:string;dryRun:{approval:string}};
+ expect(dry).toMatchObject({canSend:false,canSendWithManualReview:true,manualReviewRequired:true,attemptedCommands:0,
+  roadResults:realIds.map(id=>({id,placeIdValidation:'VERIFIED',roadAccessStatus:'NOT_VERIFIED'}))});
+ const approval={planId:dry.planId,approval:dry.dryRun.approval,parked:true,acceptRouteReplacement:true};
+ expect(await a.trial('send',approval)).toEqual({error:'ROAD_ACCESS_USER_REVIEW_REQUIRED'});
+ expect(commandCalls(fn)).toHaveLength(0);
+ expect(fn.mock.calls.filter(([url])=>String(url).includes('/places/'))).toHaveLength(2);
+ expect(await a.trial('send',{...approval,confirmUnverifiedRoadAccess:true})).toMatchObject({apiStatus:'ACCEPTED',
+  roadAccessConfirmation:'USER_REPORTED',roadResults:[{roadAccessStatus:'NOT_VERIFIED'},{roadAccessStatus:'NOT_VERIFIED'}]});
+ expect(commandCalls(fn)).toHaveLength(1);
+});
+
+it('does not turn a confirmed missing road into a manual override after a provider outage',async()=>{
+ let outage=false;
+ const fn=routeFixture(()=>routed(),()=>outage?json({},503):json({code:'NoSegment'},400));
+ const a=await session();await verifyIds(a);
+ outage=true;
+ expect(await a.trial('dry-run',{placeIds:realIds})).toMatchObject({status:'DRY_RUN_BLOCKED',canSend:false,
+  roadResults:[{roadAccess:'ROAD_ACCESS_NO_SEGMENT'},{roadAccess:'ROAD_ACCESS_NO_SEGMENT'}]});
+ expect(commandCalls(fn)).toHaveLength(0);
+});
+
+it('rejects an approval if road evidence changed after dry run',async()=>{
+ let outage=true;
+ const fn=routeFixture(()=>routed(),()=>outage?json({},503):json({code:'Ok',waypoints:[snaps[0]]}));
+ const a=await session();await verifyIds(a);
+ const dry=await a.trial('dry-run',{placeIds:realIds}) as {planId:string;dryRun:{approval:string}};
+ outage=false;
+ await verifyIds(a,realIds.slice(0,1));
+ expect(await a.trial('send',{planId:dry.planId,approval:dry.dryRun.approval,parked:true,acceptRouteReplacement:true,
+  confirmUnverifiedRoadAccess:true})).toEqual({error:'DRY_RUN_REQUIRED'});
+ expect(commandCalls(fn)).toHaveLength(0);
+});
+
+it('isolates a disconnected batch by checking pairs without failing the connected places',async()=>{
+ const fn=routeFixture(url=>url.includes('127.1,37.51')?json({code:'NoRoute'},400):routed());
+ const a=await session(),ids=realPlaces.map(p=>p.id);await verifyIds(a,ids);
+ expect(await a.trial('dry-run',{placeIds:ids})).toMatchObject({status:'DRY_RUN_BLOCKED',
+  roadResults:[{roadAccessStatus:'VERIFIED'},{roadAccessStatus:'VERIFIED'},{roadAccess:'ROAD_ACCESS_CONNECTION_UNCONFIRMED'}]});
+ expect(fn.mock.calls.filter(([url])=>String(url).includes('/route/'))).toHaveLength(3);
+});
+
+it('does not verify an Ok response with no routes',async()=>{
+ routeFixture(()=>json({code:'Ok',waypoints:snaps,routes:[]}));
+ const a=await session();await verifyIds(a);
+ expect(await a.trial('dry-run',{placeIds:realIds})).toMatchObject({canSend:false,manualReviewRequired:true,
+  roadResults:realIds.map(id=>({id,roadAccess:'OSRM_INVALID_ROAD_RESPONSE',roadAccessStatus:'NOT_VERIFIED'}))});
 });

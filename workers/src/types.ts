@@ -66,15 +66,19 @@ export interface GpsTrialEntry {
   activeDestination:'NOT_CHECKED'|'CONFIRMED'|'UNCONFIRMED';
   report?:GpsTrialReport; reportedAt?:number;
 }
+export type TrialRoadIssue='ROAD_ACCESS_NO_SEGMENT'|'ROAD_ACCESS_SNAP_TOO_FAR'|'ROAD_ACCESS_CONNECTION_UNCONFIRMED'|
+ 'OSRM_NEAREST_UNSUPPORTED'|'OSRM_ROUTE_UNSUPPORTED'|'ROAD_ACCESS_UNAVAILABLE'|'OSRM_INVALID_ROAD_RESPONSE'|
+ 'ROAD_PROVIDER_RATE_LIMIT'|'ROAD_ROUTE_REQUIRED';
 export interface TrialPlaceEvidence {
   id:string; location:Coordinate; expires:number;
-  access?:{location:Coordinate; meters:number};
+  access?:{location:Coordinate; meters:number; method?:'NEAREST'|'ROUTE'};
+  roadIssue?:TrialRoadIssue; nearestUnsupported?:boolean;
 }
 export interface TrialPlace extends TrialPlaceEvidence {
   name:string; address:string; types:string[];
 }
 export interface WaypointsTrial {
-  placeIds:string[]; vehicleName:string; dryRunApproval?:string;
+  placeIds:string[]; vehicleName:string; dryRunApproval?:string; roadEvidenceHash?:string; roadAccessConfirmation?:'USER_REPORTED';
   diagnostics?:{httpStatus:number|null; result:boolean|null; reason:string|null; elapsedMs:number|null};
   observation?:import('./tesla-waypoints-trial').TrialObservation;
 }

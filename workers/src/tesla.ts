@@ -9,6 +9,7 @@ import { destination } from './routing';
 import {selectedRequest,vehicleConditions,prepareSelected,verifySelection} from './selected-route';
 import {commandAcceptance,confirmsNewDestination,destinationBeforeSend,gpsNavigationCommand,multiCapabilities,multiNavigationOutcome,observeActiveDestination} from './tesla-navigation';
 import {mountTeslaMulti} from './tesla-multi';
+import {gpsTrialEnabled,gpsTrialPlan,mountTeslaGpsTrial,observeGpsTrialDestination,requireNoGpsTrial} from './tesla-gps-trial';
 import {resolveSelection} from './tickets';
 
 const response=z.object({response:z.unknown()});
@@ -18,6 +19,7 @@ const teslaModels:Record<string,string>={S:'Model S','3':'Model 3',X:'Model X',Y
 function vehicleName(v:z.infer<typeof vehicle>){
   return v.display_name?.trim().slice(0,120)||(/^[A-HJ-NPR-Z0-9]{17}$/i.test(v.vin)?teslaModels[v.vin[3].toUpperCase()]:undefined)||'Tesla';
 }
+function selectedVehicleName(s:Session,id:string){return s.vehicleNames?.[id]??vehicleName({vin:s.vehicles[id]});}
 const info=z.object({state:z.string().optional(),granular_access:z.object({hide_private:z.boolean().optional()}).optional()});
 const charge=z.object({charge_state:z.object({battery_level:z.number().int().nullable().optional(),est_battery_range:z.number().nullable().optional(),timestamp:z.number().nullable().optional()}).nullable().optional()});
 const location=z.object({drive_state:coordinate.extend({timestamp:z.number().nullable().optional()})});
@@ -65,8 +67,9 @@ tesla.get('/status',async c=>{
   if(secure(c))setSession(c,id!,s);
   const selectedVehicle=s.tokens&&s.selected&&Object.hasOwn(s.vehicles,s.selected)?s.selected:undefined;
   return c.json({connection:s.tokens?'CONNECTED':'NOT_CONNECTED',oauthStatus:s.tokens?'OAUTH_CONNECTED':'NOT_CONNECTED',
-    ...(selectedVehicle?{selectedVehicle:true,vehicleCount:Object.keys(s.vehicles).length,vehicleName:s.vehicleNames?.[selectedVehicle]??vehicleName({vin:s.vehicles[selectedVehicle]}),vehicleNameCached:!!s.vehicleNames?.[selectedVehicle]}:{}),
+    ...(selectedVehicle?{selectedVehicle:true,vehicleCount:Object.keys(s.vehicles).length,vehicleName:selectedVehicleName(s,selectedVehicle),vehicleNameCached:!!s.vehicleNames?.[selectedVehicle]}:{}),
     ...(s.tokens&&s.locationGranted?{locationGranted:true}:{}),...(s.tokens&&s.commands?{commandsGranted:true}:{}),...(s.tokens&&s.work?.ready?{workReady:true}:{}),
+    ...(gpsTrialPlan(s.plan)||secure(c)&&s.commands&&selectedVehicle&&gpsTrialEnabled(c.env)?{gpsTrialAvailable:true}:{}),
     locationReady:secure(c)&&!!(s.locationGranted&&selectedVehicle),navigation:configured(c.env)?'SINGLE_DESTINATION':'NOT_CONFIGURED',csrf:s.csrf,secure:secure(c),...(multiCapabilities(c.env).featureEnabled?{multiNavigation:multiCapabilities(c.env)}:{}),message:'단일 목적지 GPS 전송 후 차량 화면에서 경로 안내를 확인하세요.'});
 });
 // Every authenticated operation is serialized and saved, including error transitions.
@@ -85,6 +88,7 @@ tesla.use('*',async(c,next)=>{
 });
 function lease(c:Context){return c.get('lease' as never) as Lease;}
 mountTeslaMulti(tesla,{lease,selected,outcome});
+mountTeslaGpsTrial(tesla,lease,selected,selectedVehicleName);
 tesla.post('/authorize',async c=>{
   const l=lease(c),s=l.data,uri=callbackUri(c.env);
   const target=c.req.query('returnTo')==='check'?'tesla-check.html':'';
@@ -194,6 +198,7 @@ tesla.post('/location',async c=>{
   if(!d.success)throw new Failure('LOCATION_UNAVAILABLE');const p=d.data.drive_state,at=p.timestamp??null;
   const receivedAt=Date.now();
   s.activeDestination=observeActiveDestination((data as {drive_state:unknown}).drive_state,vehicleId,receivedAt);
+  observeGpsTrialDestination(s,c.env,receivedAt);
   const plan=s.plan;
   let navigationConfirmation;
   if(plan&&confirmsNewDestination(plan,s.activeDestination,receivedAt)){
@@ -210,7 +215,7 @@ function preview(c: Context,r:Route,text?:string,proofExpiresAt?:number){
   return {planId:s.plan.id,route:r,stops,mode:'SINGLE_DESTINATION',multiStopStatus:'UNSUPPORTED',...(multiCapabilities(c.env).featureEnabled?{multiCapabilities:multiCapabilities(c.env)}:{}),status:'NOT_SENT',commandStatus:'COMMAND_NOT_SENT',expiresInSeconds:s.plan.expires-now(),roadVerified:true,verificationStatus:'ROAD_ROUTE_VERIFIED'};
 }
 tesla.post('/navigation/preview',async c=>{
-  const s=lease(c).data;if(!configured(c.env))throw new Failure('COMMAND_NOT_CONFIGURED');if(pending(s))return c.json(outcome(s.plan!));
+  const s=lease(c).data;requireNoGpsTrial(s);if(!configured(c.env))throw new Failure('COMMAND_NOT_CONFIGURED');if(pending(s))return c.json(outcome(s.plan!));
   const input=await body(c,z.union([selectedRequest,vehicleConditions.extend({courseId:z.string(),latitude:z.number().min(-90).max(90),longitude:z.number().min(-180).max(180),returnLatitude:z.number().min(-90).max(90).optional(),returnLongitude:z.number().min(-180).max(180).optional()}).refine(v=>(v.returnLatitude===undefined)===(v.returnLongitude===undefined))]));selected(s);
   // A failed new verification invalidates a previously prepared, unsent plan.
   delete s.plan;
@@ -218,7 +223,7 @@ tesla.post('/navigation/preview',async c=>{
   return c.json({...preview(c,verified.route,undefined,'expiresAt'in verified&&typeof verified.expiresAt==='number'?verified.expiresAt:undefined),batteryStatus:verified.batteryStatus,withinAvailableMinutes:verified.withinAvailableMinutes,navigationTicket:verified.navigationTicket,note:verified.note});
 });
 tesla.post('/navigation/destination/preview',async c=>{
-  const s=lease(c).data;if(!configured(c.env))throw new Failure('COMMAND_NOT_CONFIGURED');if(pending(s))return c.json(outcome(s.plan!));
+  const s=lease(c).data;requireNoGpsTrial(s);if(!configured(c.env))throw new Failure('COMMAND_NOT_CONFIGURED');if(pending(s))return c.json(outcome(s.plan!));
   const input=await body(c,coordinate.extend({name:z.string().trim().min(1).max(120),address:z.string().trim().min(1).max(300).optional(),originLatitude:z.number().min(-90).max(90),originLongitude:z.number().min(-180).max(180)}));selected(s);
   delete s.plan;
   return c.json(preview(c,await destination(input.name,input.latitude,input.longitude,input.originLatitude,input.originLongitude,c.env),input.address?`${input.name}, ${input.address}`:undefined));
@@ -226,7 +231,7 @@ tesla.post('/navigation/destination/preview',async c=>{
 tesla.post('/navigation/send',async c=>{
   const l=lease(c),s=l.data,input=await body(c,z.object({planId:z.string(),order:z.number().int(),replaceDestination:z.boolean()})),p=s.plan;
   if(!p||p.id!==input.planId||p.expires<=now()||p.vehicle!==selected(s))throw new Failure('PLAN_EXPIRED');
-  if(p.mode==='MULTI_STOP')throw new Failure('WRONG_NAVIGATION_MODE');
+  if(p.mode)throw new Failure('WRONG_NAVIGATION_MODE');
   if(p.status!=='NOT_SENT')throw new Failure('DUPLICATE_OR_UNCONFIRMED_COMMAND');
   if(p.roadVerified!==true)throw new Failure('ROAD_VERIFICATION_REQUIRED');
   if(!input.replaceDestination)throw new Failure(p.stops.length>1?'MULTI_STOP_UNSUPPORTED':'DESTINATION_REPLACEMENT_NOT_CONFIRMED');
@@ -252,7 +257,7 @@ tesla.post('/navigation/send',async c=>{
 tesla.post('/navigation/confirm',async c=>{
   const p=lease(c).data.plan,input=await body(c,z.object({planId:z.string(),order:z.number().int(),matched:z.boolean()}));
   if(!p||p.id!==input.planId||p.attempted!==input.order||!p.pending)throw new Failure('NO_PENDING_COMMAND');
-  if(p.mode==='MULTI_STOP')throw new Failure('WRONG_NAVIGATION_MODE');
+  if(p.mode)throw new Failure('WRONG_NAVIGATION_MODE');
   p.pending=false;
   if(input.matched&&p.destinationBeforeSend!=='MATCHED'){p.vehicleStatus='VEHICLE_CONFIRMED';p.confirmationSource='USER_REPORTED';}
   return c.json(outcome(p));

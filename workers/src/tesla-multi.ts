@@ -9,6 +9,7 @@ import {googlePlaceCoverage} from './google-place-mapping';
 import {mapGooglePlace,googlePlacesPolicy} from './google-places';
 import {resolve,addGoogleMappings} from './tickets';
 import type {GooglePlaceReference} from './types';
+import {requireNoGpsTrial} from './tesla-gps-trial';
 type C=Context<Bindings>;
 type Dependencies={lease:(c:C)=>Lease;selected:(s:Session)=>string;outcome:(p:Plan)=>unknown};
 const previewInput=z.object({ticket:z.string().min(1).max(65536),strategy:navigationStrategy.default('GPS_ORDERED')}).strict();
@@ -33,7 +34,7 @@ export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
   return p;
  };
  tesla.post('/navigation/multi/preview',operation(async c=>{
-  const s=authenticated(c);if(s.plan?.pending)return deps.outcome(s.plan);
+  const s=authenticated(c);requireNoGpsTrial(s);if(s.plan?.pending)return deps.outcome(s.plan);
   // A failed new request cannot leave an earlier, unsent plan usable.
   delete s.plan;
   const input=previewInput.parse(await c.req.json()),trusted=await verifiedNavigationItinerary(input.ticket,c.env);

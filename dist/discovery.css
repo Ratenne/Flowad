@@ -27,6 +27,11 @@ body.comparing .route-panel{display:none}.visual-comparison h2{font-size:24px;li
 #comparisonSummary{font-size:14px;line-height:1.7;color:var(--muted)}.comparison-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto}.comparison-actions>button{flex:1;min-height:48px;font-size:15px}
 #refreshRecommendations{font-size:14px;min-height:40px;padding:8px}#routeCards[aria-busy=true]{opacity:.8}.navigation-panel{display:grid;gap:12px}.navigation-panel select{width:100%;min-height:48px;margin-top:6px}
 .navigation-panel p,#roadVerificationResult{font-size:15px;line-height:1.6;color:var(--muted)}.navigation-panel>.button-primary{width:100%;min-height:52px}.detail-footer .button-secondary{font-size:15px}
+#gpsTrialPanel{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+#gpsTrialPanel summary{font-weight:700;cursor:pointer;padding-block:10px}
+#gpsTrialPanel button{margin-block:4px;max-width:100%}
+#gpsTrialPanel pre{overflow:auto;padding:8px;border:1px solid var(--line);border-radius:8px}
+#gpsTrialPanel textarea{display:block;width:100%;box-sizing:border-box;font:inherit}
 .vehicle-note label{display:block;margin:12px 0;line-height:1.5}.location-summary{font-size:14px;line-height:1.6}.quick-controls{grid-template-columns:1fr}
 body.comparing #selectedDetail,body.comparing #heroLocate{display:none}
 @media(max-width:739px),(max-aspect-ratio:6/5),(max-height:419px){

@@ -11,6 +11,7 @@ export interface Env {
   TESLA_COMMAND_PROXY_URL?: string;
   TESLA_MULTI_STOP_MODE?: string; // absent/off, dry-run, enabled (explicit consent still required)
   TESLA_MULTI_STOP_SEND_ENABLED?: string;
+  TESLA_GPS_TRIAL_ENABLED?: string;
   GOOGLE_PLACES_KEY?: string;
   GOOGLE_PLACE_MAPPING_ENABLED?: string;
   GOOGLE_PLACES_SEARCH_DAILY_LIMIT?: string;
@@ -54,8 +55,20 @@ export interface Route {
 export interface Stop extends Coordinate { order: number; kind: string; name: string; navigationText: string;googlePlace?:GooglePlaceReference;googlePlaceMappingIssue?:'GOOGLE_PLACE_IDENTITY_UNVERIFIED' }
 export const destinationBaselineMs=30_000;
 export interface ActiveDestinationObservation {vehicle:string;observedAt:number;destination:Coordinate}
+export type GpsTrialReport='GUIDANCE_STARTED'|'STOP_ADDED'|'DESTINATION_REPLACED'|'PLACE_ONLY'|'ARROW_REQUIRED'|'NO_CHANGE'|'ERROR';
+export interface GpsTrialEntry {
+  visitOrder:number; gpsOrder:0|1|2; command:'navigation_gps_request'; sentAt:number;
+  httpStatus:number|null; result:boolean|null; reason:string|null; elapsedMs:number|null;
+  acceptance:'ACCEPTED'|'REJECTED'|'UNKNOWN'; error?:string;
+  activeDestination:'NOT_CHECKED'|'CONFIRMED'|'UNCONFIRMED';
+  report?:GpsTrialReport; reportedAt?:number;
+}
 export interface Plan {
-  mode?: 'MULTI_STOP';
+  mode?: 'MULTI_STOP'|'GPS_TRIAL';
+  gpsTrial?: {
+    courseId:string; courseName:string; vehicleName:string;
+    phase:'READY'|'REVIEW'|'STOPPED'|'COMPLETED'; entries:GpsTrialEntry[];
+  };
   multi?: {
     strategy: 'WAYPOINTS' | 'GPS_ORDERED'; ticket: string; itineraryHash: string;
     dryRunValidated: boolean; attemptedCommands: number; acceptedCommands: number;

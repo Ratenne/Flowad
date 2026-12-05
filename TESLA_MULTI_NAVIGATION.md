@@ -1,5 +1,17 @@
 # Tesla 전체 경유지 어댑터와 Dry-run
 
+## GPS 단계별 실차 검증
+
+Workers에 일반 GPS_ORDERED 및 WAYPOINTS와 분리한 테스트를 추가했다. 운영 설정은 변경하지 않았다. 승인된 검증 환경에서 `TESLA_GPS_TRIAL_ENABLED=true`와 기존 다중 전송 설정 `TESLA_MULTI_STOP_MODE=enabled`, `TESLA_MULTI_STOP_SEND_ENABLED=true`가 필요하다. Tesla에 로그인해 내비 전송 권한을 승인하고 차량을 선택하면 **코스 상세 → 차량 내비로 연결 → GPS 단계별 실차 검증**이 표시된다.
+
+1. 정차한 상태에서 코스를 열고 **단계별 테스트 준비 또는 이어 보기**를 누른다. 도로 검증 티켓의 방문 순서에서 출발지를 빼고 경유지·목적지·복귀 지점을 사용한다.
+2. 선택 차량과 예정 JSON을 확인한다. 첫 명령의 기본값은 `0`, 이후는 `2`다. 전송 전 각 명령의 **GPS order (실험값)**에서 `0`, `1`, `2`를 선택할 수 있다. 숫자별 차량 동작은 실차 관찰로 기록한다. 경로 대체 가능성에 동의하고 **첫 목적지 전송**을 누른다.
+3. API가 수락하면 차량 화면에서 내비게이션 화살표를 눌러 길 안내를 시작한 후 **길 안내 시작 확인**을 누른다. 기존 위치 권한이 있다면 전송 전·후 차량 데이터를 직접 조회할 수 있다. 새 활성 목적지가 확인돼도 사용자 확인이 있어야 다음 단계가 열린다.
+4. **다음 경유지 전송**을 한 번 누르고 기존 목적지 유지와 새 경유지 추가가 모두 화면에 보일 때만 해당 결과를 선택한다. 대체, 장소 카드, 화살표 필요, 변화 없음 또는 오류를 기록하면 다음 단계가 열리지 않는다. 응답이 끊긴 경우 **상태 새로고침**으로 남은 명령 이력을 확인한다.
+5. **결과 JSON 복사**로 HTTP 상태, Tesla의 `result`, 안전한 `reason`, 소요 시간, API 수락 여부, 보조 검증과 사용자 관찰을 복사한다. 시험 ID, 방문 순번, GPS order가 별도 필드로 포함된다. 알려진 안전 문자열 외의 Tesla reason은 `REDACTED`로 표시한다. 좌표, 인증 정보, VIN은 내보내기에 포함되지 않는다.
+
+각 단계는 독립 요청이다. 티켓의 기존 최대 5분 유효 기간이 지나면 전송이 잠기며, 이전 테스트를 중단하고 결과를 복사한 뒤 초기화할 수 있다. 새 시험은 사용자가 직접 준비한다. 테스트 중 차량 또는 권한이 바뀌면 전송이 차단된다. 각 전송은 기존 온라인 확인 한 번과 GPS 명령 한 번을 사용하며, 사용자가 누른 보조 확인만 기존 차량 조회를 추가로 사용한다. 프록시가 설정된 환경에서는 기존 단일 GPS 명령 전송 경로를 사용한다. 기존 진단 로그가 활성화되어 있으면 `tesla_gps_trial_command`, `tesla_gps_trial_observation`, `tesla_gps_trial_destination` 이벤트를 같은 테스트 ID로 대조할 수 있다. 공개 SDK의 명령 처리·차량별 동작과 실차 경유지 추가 가능성은 아직 검증 범위에 남아 있다. [Tesla GPS 명령](https://developer.tesla.com/docs/fleet-api/endpoints/vehicle-commands#navigation-gps-request) · [Tesla 활성 목적지 데이터](https://developer.tesla.com/docs/fleet-api/fleet-telemetry/available-data)
+
 2026-11-19. 기준: 원격 main `6cae5f6`, 작업 브랜치 `codex/tesla-multi-navigation`. 운영에서는 명시적 승인 후 전송을 허용하며 테스트 Worker는 dry-run 모드를 사용한다. 실제 차량 명령은 **COMMAND_NOT_SENT**다.
 
 ## 기존 실차 성공 경로 보존

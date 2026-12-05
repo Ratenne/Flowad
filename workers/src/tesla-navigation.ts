@@ -156,7 +156,10 @@ export function destinationBeforeSend(observation:ActiveDestinationObservation|u
  if(km>0.050)return 'DIFFERENT';
 }
 export function confirmsNewDestination(plan:Plan,observation:ActiveDestinationObservation|undefined,at:number){
- return !!(observation&&plan.mode!=='MULTI_STOP'&&plan.status==='API_ACCEPTED'&&plan.pending&&plan.acceptedAt!==undefined
+ return !plan.mode&&observesDestinationTransition(plan,observation,at);
+}
+export function observesDestinationTransition(plan:Plan,observation:ActiveDestinationObservation|undefined,at:number){
+ return !!(observation&&plan.status==='API_ACCEPTED'&&plan.pending&&plan.acceptedAt!==undefined
   &&plan.destinationBeforeSend==='DIFFERENT'&&plan.vehicle===observation.vehicle&&at-plan.acceptedAt<=destinationCheckMs
   &&observation.observedAt>plan.acceptedAt&&destinationDistance(observation.destination,plan.stops[plan.attempted-1])<=0.025);
 }

@@ -7,6 +7,17 @@ export const AUDIENCE='https://fleet-api.prd.na.vn.cloud.tesla.com';
 export const TOKEN='https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token';
 const tokens=z.object({access_token:z.string().min(1),refresh_token:z.string().min(1),expires_in:z.number().int().positive(),scope:z.string().optional()});
 export type TokenResponse=z.infer<typeof tokens>;
+export interface CommandDiagnostics {httpStatus:number;result:boolean|null;reason:string|null}
+const safeReasons=new Set(['','vehicle unavailable','vehicle offline','vehicle asleep','not supported','invalid_command','not authorized','timeout','could_not_parse','not_implemented']);
+const commandDiagnosticPayload=z.object({
+ response:z.object({result:z.unknown().optional(),reason:z.unknown().optional()}).nullish(),error:z.unknown().optional()
+});
+function commandDiagnostics(httpStatus:number,data:unknown):CommandDiagnostics{
+ const parsed=commandDiagnosticPayload.safeParse(data);
+ const result=parsed.data?.response?.result,reason=parsed.data?.response?.reason??parsed.data?.error;
+ return {httpStatus,result:typeof result==='boolean'?result:null,
+  reason:reason==null?null:typeof reason==='string'&&safeReasons.has(reason)?reason:'REDACTED'};
+}
 export function configured(e: Env) {return !!(e.TESLA_CLIENT_ID&&e.TESLA_CLIENT_SECRET&&e.TESLA_REDIRECT_URI);}
 export function acceptTokens(s: Session, raw: unknown): TokenResponse {
   const parsed=tokens.safeParse(raw);if(!parsed.success)throw new Failure('TOKEN_RESPONSE_INVALID');
@@ -38,13 +49,13 @@ export class TeslaClient {
   async get(path: string) {
     return this.request(AUDIENCE+path,{headers:{Authorization:`Bearer ${await this.access()}`}});
   }
-  async command(path: string, body: unknown) {
+  async command(path: string, body: unknown, observe?:(data:CommandDiagnostics)=>void) {
     if(!/^\/api\/1\/vehicles\/[^/]+\/command\/navigation_gps_request$/.test(path))throw new Failure('UNSUPPORTED_COMMAND');
     const base=this.env.TESLA_COMMAND_PROXY_URL?httpsBase(this.env.TESLA_COMMAND_PROXY_URL):AUDIENCE;
     if(new URL(base).pathname!=='/')throw new Failure('NOT_CONFIGURED',503);
     const token=await this.access();
     if(!this.lease.data.commands)throw new Failure('COMMAND_PERMISSION_REQUIRED');
-    return this.request(base+path,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify(body)},true);
+    return this.request(base+path,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify(body)},true,observe);
   }
   multiNavigationCommands(path:string,strategy:NavigationStrategy,stops:Stop[]):ReadonlyArray<()=>Promise<unknown>>{
     // Serialization is implemented for Dry-run; live transport remains behind
@@ -60,9 +71,10 @@ export class TeslaClient {
       return this.request(base+path+'/command/'+command.command,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify(command.body)},true);
     });
   }
-  private async request(url: string, init: RequestInit, command=false): Promise<unknown> {
+  private async request(url: string, init: RequestInit, command=false, observe?:(data:CommandDiagnostics)=>void): Promise<unknown> {
     try {
       const r=await httpJson(url,init,10000),status=r.status,path=new URL(url).pathname;
+      if(observe)observe(commandDiagnostics(status,r.data));
       if(this.env.SAFE_UPSTREAM_DIAGNOSTICS==='true'){
         // Status-only audit. Never log URL (VIN), query, body, code or tokens.
         const name=path.split('/').at(-1)??'',navigation=['navigation_waypoints_request','navigation_gps_request'].includes(name)?name:'navigation_command';

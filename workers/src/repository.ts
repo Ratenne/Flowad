@@ -2,6 +2,8 @@ import type { Env, Session } from './types';
 import { decrypt, encrypt, Failure, hash, nonce, now } from './utils';
 import { destinationBaselineMs } from './types';
 
+export const sessionLifetime = (data: Session) => data.tokens ? 30 * 24 * 60 * 60 : 30 * 60;
+
 // D1 primary reads only: no read replication/bookmarks for auth decisions.
 // A bounded lease serializes a browser's token rotation, selection and command plans.
 export class Sessions {
@@ -9,7 +11,7 @@ export class Sessions {
   async create(data: Session = { csrf: nonce(), vehicles: {} }): Promise<string> {
     const id = nonce(), key = await hash(id);
     await this.env.DB.prepare('INSERT INTO sessions(id,ciphertext,expires_at) VALUES(?,?,?)')
-      .bind(key, await encrypt(data, this.env.TOKEN_ENCRYPTION_KEY, key), now()+1800).run();
+      .bind(key, await encrypt(data, this.env.TOKEN_ENCRYPTION_KEY, key), now()+sessionLifetime(data)).run();
     return id;
   }
   async open(id: string): Promise<Lease> {
@@ -39,7 +41,7 @@ export class Lease {
       if(plan.multi)plan.multi.ticket='';
     }
     const r = await this.env.DB.prepare('UPDATE sessions SET ciphertext=?,expires_at=?,lock_owner=?,lock_until=? WHERE id=? AND lock_owner=? AND lock_until>?')
-      .bind(await encrypt(this.data, this.env.TOKEN_ENCRYPTION_KEY, this.key), now()+1800, release ? null : this.owner, release ? 0 : now()+120, this.key, this.owner, now()).run();
+      .bind(await encrypt(this.data, this.env.TOKEN_ENCRYPTION_KEY, this.key), now()+sessionLifetime(this.data), release ? null : this.owner, release ? 0 : now()+120, this.key, this.owner, now()).run();
     if (r.meta.changes !== 1) throw new Failure('SESSION_BUSY', 409);
   }
   async remove() {

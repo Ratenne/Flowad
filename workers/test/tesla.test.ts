@@ -25,7 +25,20 @@ describe('Tesla OAuth and Fleet mock-only',()=>{
     const r=await callback();expect(r.status).toBe(303);expect(r.headers.get('Location')).toBe('https://flowad.test/tesla-check.html');expect(r.headers.get('Set-Cookie')).not.toContain(a.id);expect(fn).toHaveBeenCalledTimes(1);
     expect((await callback()).status).toBe(400);expect(fn).toHaveBeenCalledTimes(1);
     const sessionCookie=r.headers.getSetCookie().find(value=>value.startsWith('__Host-flowad='))!;
-    const status=await call('/api/tesla/status',undefined,{headers:{Cookie:sessionCookie.split(';')[0]},env:a.env});expect(await status.json()).toMatchObject({connection:'CONNECTED',oauthStatus:'OAUTH_CONNECTED'});
+    expect(sessionCookie).toContain('Max-Age=2592000');
+    const started=Date.now(), clock=vi.spyOn(Date,'now').mockReturnValue(started+24*60*60*1000);
+    try{
+      const headers={Cookie:sessionCookie.split(';')[0]};
+      const status=await call('/api/tesla/status',undefined,{headers,env:a.env});
+      const data=await status.json();expect(data).toMatchObject({connection:'CONNECTED',oauthStatus:'OAUTH_CONNECTED'});
+      expect(status.headers.get('Set-Cookie')).toContain('Max-Age=2592000');
+      const refreshed=external((url,init)=>{
+        if(url===TOKEN){expect(new URLSearchParams(String(init?.body)).get('refresh_token')).toBe('mock-refresh');return json({...token,access_token:'mock-renewed',refresh_token:'mock-rotated'});}
+        expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer mock-renewed');return json({response:[]});
+      });
+      expect((await call('/api/tesla/vehicles',{}, {headers:{...headers,'X-CSRF-Token':(data as {csrf:string}).csrf},env:a.env})).status).toBe(200);
+      expect(refreshed).toHaveBeenCalledTimes(2);
+    }finally{clock.mockRestore();}
   });
   it('rejects state in another browser, expires state, and cannot replay a denied authorization',async()=>{
     const a=await login(),other=await authenticated({tokens:undefined},a.env);

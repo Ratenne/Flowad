@@ -154,7 +154,7 @@ it('recovers the same itinerary after a provider cooldown outlives the navigatio
  const blocked=await verify({selectionToken:tokens.selectionToken});
  expect(blocked.headers.get('Retry-After')).toBe('114');
  expect(throttled).toHaveBeenCalledOnce();
- clock.mockReturnValue(started+415000);
+ clock.mockReturnValue(started+23*60*60*1000);
  const provider=external(url=>{
   const path=new URL(url);
   expect(path.searchParams.get('radiuses')).toBe('100;100;100;100');
@@ -162,13 +162,17 @@ it('recovers the same itinerary after a provider cooldown outlives the navigatio
   return json({code:'Ok',waypoints:points.map(p=>({distance:0,location:[p.longitude,p.latitude]})),routes:[{legs:points.slice(1).map(()=>({distance:10000,duration:600}))}]});
  });
  const success=await verify({selectionToken:tokens.selectionToken});
- const data=await success.json() as {roadVerified:boolean;navigationTicket:string};
+ const data=await success.json() as {roadVerified:boolean;navigationTicket:string;expiresAt:number};
  expect(success.status).toBe(200);
  expect(data.roadVerified).toBe(true);
  const proof=await resolve(data.navigationTicket,env.NAVIGATION_TICKET_SECRET);
  expect(proof.route.points).toEqual(points);
  expect(proof.expiresAt-now()).toBe(300);
- clock.mockReturnValue(started+1800000);
+ expect(data.expiresAt).toBe(proof.expiresAt);
+ const resolved=await call('/api/navigation/resolve',{ticket:data.navigationTicket},{env});
+ expect(resolved.status).toBe(200);
+ expect(await resolved.json()).toMatchObject({courseId:'dyn-recovery',route:{status:'ROAD_ROUTED',points}});
+ clock.mockReturnValue(started+24*60*60*1000);
  expect(await(await verify({selectionToken:tokens.selectionToken})).json()).toMatchObject({error:'SELECTION_EXPIRED'});
  expect(provider).toHaveBeenCalledOnce();
 });

@@ -27,7 +27,9 @@ const state={integration:'none',location:origin},nodes={'#detailDialog':{addEven
 const context=vm.createContext({$:selector=>nodes[selector],state,navigationBusy:false,navigationPlan:null,navigationOrigin:null,recommendations:[course],navigationErrors:{TICKET_EXPIRED:'추천 유효 시간이 지났어요.'},multiPreviewMarkup,multiResultMarkup,hasFreshRoadProof,roadVerificationCredential,
  verifyRoad:async r=>{calls.push('verify');r.navigationTicket='MOCK_VERIFIED';r.vehicleTransferAllowed=true;r.roadTicketUntil=Date.now()+295000;return {navigationTicket:'MOCK_VERIFIED'};},
  teslaPost:async(path,body)=>{calls.push({path,body});if(path.endsWith('/preview'))return {...fixture};if(path.endsWith('/dry-run'))return {status:'DRY_RUN_VALIDATED',commandStatus:'COMMAND_NOT_SENT'};throw Error('unexpected endpoint');}
-});vm.runInContext(source,context);
+});
+vm.runInContext(app.slice(app.indexOf('async function verifiedRoadTicket('),app.indexOf("$('#detailDialog').addEventListener('click',e=>{if(e.target.closest('[data-renew-navigation]')")),context);
+vm.runInContext(source,context);
 const click=async(selector,dataset={})=>{const button={dataset,disabled:false};await handler({target:{closest:key=>key===selector?button:null}});return button;};
 await click('[data-tesla-multi-preview]',{teslaMultiPreview:'dyn-test'});assert.equal(calls.length,0,'Neutral/Pleos flows must not enter Tesla multi');
 state.integration='tesla';await click('[data-tesla-multi-preview]',{teslaMultiPreview:'dyn-test'});
@@ -43,4 +45,16 @@ assert.equal(calls[4],'verify');assert.equal(calls[5].body.ticket,'MOCK_VERIFIED
 assert.ok(calls.filter(c=>typeof c==='object').every(c=>!c.path.endsWith('/send')));
 course.selectionToken=null;
 context.teslaPost=async()=>{throw Error('TICKET_EXPIRED');};await click('[data-tesla-multi-preview]',{teslaMultiPreview:'dyn-test'});assert.equal(course.navigationTicket,null);assert.match(resultNode.innerHTML,/data-renew-navigation/);
+state.integration='pleos';course.roadTicketUntil=Date.now()-1;course.navigationTicket='MOCK_EXPIRED';course.selectionToken='MOCK_SELECTION';
+const bridgeMessages=[];
+context.window={FlowadNative:{postMessage:body=>bridgeMessages.push(JSON.parse(body))}};context.toast=()=>{};
+const reverify=context.verifyRoad;
+context.verifyRoad=async r=>{assert.deepEqual(roadVerificationCredential(r),{selectionToken:'MOCK_SELECTION'});return reverify(r);};
+const nativeButton={dataset:{nativeRoute:course.id},disabled:false};
+await context.sendPleosRoute(nativeButton);
+assert.deepEqual(bridgeMessages,[{ticket:'MOCK_VERIFIED'}]);assert.equal(nativeButton.disabled,false);
+course.roadTicketUntil=Date.now()-1;context.verifyRoad=async()=>null;
+await context.sendPleosRoute(nativeButton);
+assert.equal(bridgeMessages.length,1,'Pleos must not receive the old ticket when road verification fails');
 console.log('PASS: Tesla-only multi UI, complete visit list, disabled live send, escaped labels, verified-ticket preview, dry-run without commands, expiry recovery and API/vehicle result separation.');
+console.log('PASS: Pleos re-verifies the same selection after expiry and posts only the fresh proof.');

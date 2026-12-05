@@ -9,7 +9,7 @@ const snapshot = z.object({ version: z.literal(1), expiresAt: z.number().int(), 
   roadSummary:z.object({generatedAt:z.string(),legs:z.array(z.object({fromOrder:z.number().int(),toOrder:z.number().int(),distanceKm:z.number().positive(),durationSeconds:z.number().int().positive(),geometry:z.null()})).min(1).max(16)}).optional()
 }) });
 const ticketLifetime=300;
-const selectionLifetime=1800;
+const selectionLifetime=24*60*60;
 const selectionDomain='flowad:road-selection:v1:';
 async function signSnapshot(value:unknown,secret:string,domain=''){
  const payload=bytes(JSON.stringify(value));
@@ -17,8 +17,13 @@ async function signSnapshot(value:unknown,secret:string,domain=''){
  return `${encoded}.${url64(await crypto.subtle.sign('HMAC',await hmacKey(secret),signed))}`;
 }
 export async function issue(id: string, route: Route, secret: string) {
+  return (await issueWithExpiry(id,route,secret)).navigationTicket;
+}
+export async function issueWithExpiry(id:string,route:Route,secret:string){
   const roadSummary=route.status==='ROAD_ROUTED'?{generatedAt:route.generatedAt,legs:route.legs.map(l=>({...l,geometry:null}))}:undefined;
-  return signSnapshot({ version:1, expiresAt:now()+ticketLifetime, courseId:id, route:{points:route.points,status:route.status,roadSummary} },secret);
+  const expiresAt=now()+ticketLifetime;
+  const navigationTicket=await signSnapshot({version:1,expiresAt,courseId:id,route:{points:route.points,status:route.status,roadSummary}},secret);
+  return {navigationTicket,expiresAt};
 }
 // A selection authorizes a fresh road check. Its signing domain is separate
 // from navigation tickets, and it carries no road proof.

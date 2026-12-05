@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { z } from 'zod';
 import type { Bindings, Env, Plan, Route, Session } from './types';
-import { Sessions, type Lease, quota } from './repository';
+import { Sessions, type Lease, quota, sessionLifetime } from './repository';
 import { AUDIENCE, acceptTokens, configured, hasScope, TeslaClient } from './tesla-client';
 import { coordinate, Failure, hash, nonce, now, round } from './utils';
 import { destination } from './routing';
@@ -21,7 +21,7 @@ const cookie='__Host-flowad';
 const oauthCookie='__Host-flowad-oauth';
 function secure(c: Context){return new URL(c.req.url).protocol==='https:';}
 function requireSecure(c: Context){if(!secure(c))throw new Failure('HTTPS_REQUIRED',403);}
-function setSession(c: Context,id:string){setCookie(c,cookie,id,{secure:true,httpOnly:true,sameSite:'Lax',path:'/',maxAge:1800});}
+function setSession(c: Context,id:string,s:Session){setCookie(c,cookie,id,{secure:true,httpOnly:true,sameSite:'Lax',path:'/',maxAge:sessionLifetime(s)});}
 function requireCsrf(c: Context,s: Session){requireSecure(c);if(!s.csrf||c.req.header('X-CSRF-Token')!==s.csrf)throw new Failure('INVALID_CSRF',403);}
 function pending(s: Session){return s.plan?.pending?s.plan:undefined;}
 function selected(s: Session){if(!s.tokens)throw new Failure('NOT_CONNECTED');if(!s.selected||!Object.hasOwn(s.vehicles,s.selected))throw new Failure('NO_VEHICLE_SELECTED');return s.selected;}
@@ -46,7 +46,7 @@ tesla.get('/status',async c=>{
   let id=getCookie(c,cookie),lease:Lease;
   try{if(!id)throw new Failure('NOT_CONNECTED');lease=await new Sessions(c.env).open(id);}
   catch(e){if(!(e instanceof Failure)||!['NOT_CONNECTED','REAUTH_REQUIRED'].includes(e.code))throw e;id=await new Sessions(c.env).create();lease=await new Sessions(c.env).open(id);}
-  const s=lease.data;restoreVehicle(s);await lease.save(true);if(secure(c))setSession(c,id!);
+  const s=lease.data;restoreVehicle(s);await lease.save(true);if(secure(c))setSession(c,id!,s);
   return c.json({connection:s.tokens?'CONNECTED':'NOT_CONNECTED',oauthStatus:s.tokens?'OAUTH_CONNECTED':'NOT_CONNECTED',locationReady:secure(c)&&!!(s.tokens&&s.locationGranted&&s.selected&&s.vehicles[s.selected]),navigation:configured(c.env)?'SINGLE_DESTINATION':'NOT_CONFIGURED',csrf:s.csrf,secure:secure(c),...(multiCapabilities(c.env).featureEnabled?{multiNavigation:multiCapabilities(c.env)}:{}),message:'단일 목적지 GPS 전송 후 차량 화면에서 경로 안내를 확인하세요.'});
 });
 // Every authenticated operation is serialized and saved, including error transitions.
@@ -96,7 +96,7 @@ tesla.get('/callback',async c=>{
   const target=s.returnTo??'';delete s.returnTo;
   // Rotate browser identifier after authentication. New and old records are never
   // both authorized in a completed response; failures invalidate the old session.
-  await l.remove();const id=await new Sessions(c.env).create(s);setSession(c,id);
+  await l.remove();const id=await new Sessions(c.env).create(s);setSession(c,id,s);
   return c.redirect(new URL(target,c.env.FRONTEND_URL).href,303);
 });
 tesla.post('/disconnect',async c=>{await lease(c).remove();deleteCookie(c,cookie,{path:'/',secure:true});deleteCookie(c,oauthCookie,{path:'/',secure:true});return c.body(null,204);});

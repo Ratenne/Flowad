@@ -1,6 +1,22 @@
 # Tesla 전체 경유지 어댑터와 Dry-run
 
-## GPS 단계별 실차 검증
+## WAYPOINTS 독립 실차 검증
+
+승인된 HTTPS Worker의 앱 경로에 `tesla-waypoints-trial.html`을 붙여 엽니다. 시험 설정이 활성화된 환경에서는 Flowad의 **차량 연결 → Tesla → Tesla WAYPOINTS 실차 검증**에서도 접근할 수 있습니다.
+
+- 시험 환경에만 `TESLA_WAYPOINTS_TRIAL_ENABLED=true`를 설정하고 32자 이상의 무작위 `TESLA_WAYPOINTS_TRIAL_ACCESS_CODE`를 Worker 비밀값으로 등록합니다. 기존 Tesla OAuth, `vehicle_cmds` 권한, 차량 선택, `GOOGLE_PLACES_KEY`, `ROAD_ROUTING_URL`이 필요합니다. 기존 `TESLA_MULTI_STOP_MODE=enabled`와 `TESLA_MULTI_STOP_SEND_ENABLED=true`는 차량 전송에 필요합니다. 두 실전송 설정을 사용하지 않는 환경에서도 시험 화면과 Dry Run을 사용할 수 있습니다.
+- Tesla에 로그인하고 시험 차량을 선택한 뒤 접근 코드를 입력합니다. PC나 휴대전화에서 장소명을 검색하거나 Google Place ID를 직접 입력해 검증합니다. 최소 2개, 최대 16개의 서로 다른 ID를 선택하고 방문 순서를 조정합니다. 이전에 확인한 ID와 OSRM 도로 확인 결과는 같은 세션에서 30분 동안 재사용할 수 있습니다. 장소명·주소·유형은 브라우저 화면에 표시하며 필요한 경우 **Google 장소 정보 조회**로 다시 확인합니다. [Google Place ID Finder](https://developers.google.com/maps/documentation/javascript/examples/places-placeid-finder)
+- 대표 좌표에서 100m 이내에 있는 OSRM 차량 도로와 스냅 좌표를 표시합니다. Google Maps 링크에서 실제 진입로를 확인하세요. 도로 스냅은 건물 입구, 사유지 통행, 주차장 운영, 현재 통행 가능 여부를 검증하지 않습니다. 시험 계획은 추천 코스, OSM POI 매핑, 복귀 지점과 독립적입니다.
+- **Dry Run**에서 차량, 방문 순서, 검증 개수, 명령 한 건의 JSON을 확인합니다. 5분 이내에 정차 및 기존 경로 변경 동의 체크박스를 선택하고 **실제 차량으로 WAYPOINTS 전송**을 한 번 누릅니다. Tesla 온라인 상태 확인 후 지정한 전송 경로로 명령을 한 건 호출합니다. 응답을 잃었으면 **시험 열기 / 상태 갱신**으로 저장된 상태를 확인합니다.
+- 차량 화면에서 실제 표시·등록·안내 동작과 버튼 조작 횟수를 확인합니다. **실차 결과 기록**에서 복수 항목을 선택할 수 있습니다. 결과는 `USER_REPORTED`로 기록합니다. **테스트 결과 JSON 복사**로 회차별 결과를 보관하고 **테스트 초기화** 후 다음 회차를 진행합니다. 활성 경로를 끈 상태에서 2개와 3개, 활성 경로에서 2개, 같은 3개를 정순·역순, 공개 POI와 공개 도로명주소를 각각 시험합니다.
+
+`POST /api/1/vehicles/{vin}/command/navigation_waypoints_request`에 `{"waypoints":"refId:<첫 번째 검증 ID>,refId:<두 번째 검증 ID>"}` 형식으로 전송합니다. Tesla 공식 문서에는 엔드포인트가 있고 본문 세부 규격은 공개되어 있지 않습니다. 기존 Flowad 직렬화와 공개 통합 문서에서 같은 방식의 Place ID 전달을 확인했습니다. 구성된 프록시를 사용하고 명령 미지원 또는 서명 요구 응답을 기록합니다. 공개 Tesla SDK의 WAYPOINTS 지원 변경은 확인 시점에 열린 PR이었습니다. [Tesla Fleet API](https://developer.tesla.com/docs/fleet-api/endpoints/vehicle-commands#navigation-waypoints-request) · [Home Assistant](https://www.home-assistant.io/actions/tesla_fleet.navigate_to_waypoints/) · [Tesla SDK PR](https://github.com/teslamotors/vehicle-command/pull/443)
+
+기존 Google Places, D1, OSRM과 Tesla 구성을 재사용합니다. 시험 Text Search Pro와 Place Details Pro는 호출 종류별 일 10건·월 300건으로 제한합니다. 각 SKU의 공개 무료 한도는 월 5,000건이며 과금 계정의 합산 사용량이 적용됩니다. Dry Run은 Tesla를 호출하지 않습니다. 실전송은 Tesla 온라인 확인과 WAYPOINTS 명령을 각각 최대 한 건 사용합니다. [Google 가격표](https://developers.google.com/maps/billing-and-pricing/pricing) · [Tesla 사용 및 과금](https://developer.tesla.com/docs/fleet-api/billing-and-limits)
+
+## GPS 단계별 실차 검증 기록
+
+아래는 보존한 이전 동작입니다. 화면과 서버 테스트 진입점을 비활성화했습니다. 기존 GPS 시험에서 첫 목적지의 길 안내 시작과 후속 장소의 경유지 추가에 각기 사용자 조작이 필요했습니다. 숫자 order가 최종 경유지 배치에 미치는 영향은 미확인입니다.
 
 Workers에 일반 GPS_ORDERED 및 WAYPOINTS와 분리한 테스트를 추가했다. 운영 설정은 변경하지 않았다. 승인된 검증 환경에서 `TESLA_GPS_TRIAL_ENABLED=true`와 기존 다중 전송 설정 `TESLA_MULTI_STOP_MODE=enabled`, `TESLA_MULTI_STOP_SEND_ENABLED=true`가 필요하다. Tesla에 로그인해 내비 전송 권한을 승인하고 차량을 선택하면 **코스 상세 → 차량 내비로 연결 → GPS 단계별 실차 검증**이 표시된다.
 

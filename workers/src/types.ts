@@ -12,6 +12,8 @@ export interface Env {
   TESLA_MULTI_STOP_MODE?: string; // absent/off, dry-run, enabled (explicit consent still required)
   TESLA_MULTI_STOP_SEND_ENABLED?: string;
   TESLA_GPS_TRIAL_ENABLED?: string;
+  TESLA_WAYPOINTS_TRIAL_ENABLED?: string;
+  TESLA_WAYPOINTS_TRIAL_ACCESS_CODE?: string;
   GOOGLE_PLACES_KEY?: string;
   GOOGLE_PLACE_MAPPING_ENABLED?: string;
   GOOGLE_PLACES_SEARCH_DAILY_LIMIT?: string;
@@ -64,8 +66,21 @@ export interface GpsTrialEntry {
   activeDestination:'NOT_CHECKED'|'CONFIRMED'|'UNCONFIRMED';
   report?:GpsTrialReport; reportedAt?:number;
 }
+export interface TrialPlaceEvidence {
+  id:string; location:Coordinate; expires:number;
+  access?:{location:Coordinate; meters:number};
+}
+export interface TrialPlace extends TrialPlaceEvidence {
+  name:string; address:string; types:string[];
+}
+export interface WaypointsTrial {
+  placeIds:string[]; vehicleName:string; dryRunApproval?:string;
+  diagnostics?:{httpStatus:number|null; result:boolean|null; reason:string|null; elapsedMs:number|null};
+  observation?:import('./tesla-waypoints-trial').TrialObservation;
+}
 export interface Plan {
-  mode?: 'MULTI_STOP'|'GPS_TRIAL';
+  mode?: 'MULTI_STOP'|'GPS_TRIAL'|'WAYPOINTS_TRIAL';
+  waypointsTrial?:WaypointsTrial;
   gpsTrial?: {
     courseId:string; courseName:string; vehicleName:string;
     phase:'READY'|'REVIEW'|'STOPPED'|'COMPLETED'; entries:GpsTrialEntry[];
@@ -91,4 +106,5 @@ export interface Session {
   work?: { selectionToken:string; name:string; intent:'details'|'transfer'; km:number; minutes:number; expiresAt:number; ready:boolean };
   vehicles: Record<string, string>; vehicleNames?:Record<string,string>; selected?: string; lastVehicle?: string; plan?: Plan;
   activeDestination?: ActiveDestinationObservation;
+  trialPlaces?:TrialPlaceEvidence[];
 }

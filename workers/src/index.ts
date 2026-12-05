@@ -7,11 +7,13 @@ import { charging } from './charging';
 import { locations } from './location';
 import {cleanupGooglePlaces} from './google-places';
 import {keepaliveCron,runRoadKeepalive} from './road-keepalive';
+import {waypointsTrialActions} from './tesla-waypoints-trial';
 const methods:Record<string,'GET'|'POST'>={
   ...recommendationMethods,'/api/charging/recommendations':'POST',
   '/api/location/address':'POST','/api/location/map-config':'GET',
   ...Object.fromEntries(['status','callback','authorize','resume','disconnect','vehicles','select','reading','location','navigation/preview','navigation/destination/preview','navigation/send','navigation/confirm','navigation/multi/preview','navigation/multi/dry-run','navigation/multi/send','navigation/multi/confirm','navigation/multi/map-places',
-   ...['status','prepare','send','report','stop','reset'].map(action=>'navigation/gps-trial/'+action)].map(p=>['/api/tesla/'+p,p==='status'||p==='callback'?'GET':'POST'])) as Record<string,'GET'|'POST'>
+   // ...['status','prepare','send','report','stop','reset'].map(action=>'navigation/gps-trial/'+action),
+   ...waypointsTrialActions.map(action=>'navigation/waypoints-trial/'+action)].map(p=>['/api/tesla/'+p,p==='status'||p==='callback'?'GET':'POST'])) as Record<string,'GET'|'POST'>
 };
 export const app=createApiApp(methods);
 mountRecommendationApi(app);

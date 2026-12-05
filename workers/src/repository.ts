@@ -33,6 +33,9 @@ export class Lease {
   async save(release = false) {
     if (this.deleted) return;
     const plan=this.data.plan;
+    if(this.data.trialPlaces)this.data.trialPlaces=this.data.trialPlaces.filter(place=>place.expires>now());
+    // The retired GPS trial cannot advance. Release its expired guard after the original review window.
+    if(plan?.mode==='GPS_TRIAL'&&plan.expires<=now())delete this.data.plan;
     if(this.data.work&&this.data.work.expiresAt<=now())delete this.data.work;
     if(this.data.activeDestination&&Date.now()-this.data.activeDestination.observedAt>destinationBaselineMs)delete this.data.activeDestination;
     if(plan?.mode==='MULTI_STOP'&&plan.expires<=now()){

@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import type {Env,Point,GooglePlaceReference} from './types';
+import type {Env,Point,GooglePlaceReference,TrialPlace} from './types';
 import {assessGooglePlace,googlePlaceReference} from './google-place-mapping';
 import {coordinate,distance,Failure,hash,httpJson,nonce,now} from './utils';
 
@@ -9,25 +9,62 @@ export const googlePlacesPolicy=Object.freeze({candidates:3,requestMs:3500,opera
 type Row={point_hash:string;place_id:string|null;reference_json:string|null;reference_expires:number;state:string;reason:string|null;retry_after:number};
 export type MappingResult={order:number;name:string;status:string;reason?:string;cached?:boolean;searchCalls?:number;detailsCalls?:number;retryAfterSeconds?:number;reference?:GooglePlaceReference};
 const inFlight=new Map<string,Promise<MappingResult>>();
-const placeId=z.string().min(10).max(512).regex(/^[A-Za-z0-9_-]+$/);
+export const placeId=z.string().min(10).max(512).regex(/^[A-Za-z0-9_-]+$/);
 function limit(value:string|undefined,fallback:number,maximum:number){const n=Number(value);return Number.isInteger(n)&&n>0?Math.min(n,maximum):fallback;}
 function periods(){const date=new Date((now()+9*3600)*1000).toISOString();return {day:date.slice(0,10),month:date.slice(0,7)};}
 function nextDay(){return (Math.floor((now()+9*3600)/86400)+1)*86400-9*3600;}
-async function reserve(env:Env,sku:'SEARCH_IDS'|'DETAILS_LOCATION'){
- const p=periods(),daily=sku==='SEARCH_IDS'?limit(env.GOOGLE_PLACES_SEARCH_DAILY_LIMIT,20,100):limit(env.GOOGLE_PLACES_DETAILS_DAILY_LIMIT,60,300);
- for(const [period,cap] of [[p.day,daily],[p.month,sku==='SEARCH_IDS'?googlePlacesPolicy.searchMonthly:googlePlacesPolicy.detailsMonthly]] as const){
+type PlacesSku='SEARCH_IDS'|'DETAILS_LOCATION'|'TRIAL_SEARCH_PRO'|'TRIAL_DETAILS_PRO';
+async function reserve(env:Env,sku:PlacesSku){
+ const p=periods();
+ const [daily,monthly]=sku==='SEARCH_IDS'?[limit(env.GOOGLE_PLACES_SEARCH_DAILY_LIMIT,20,100),googlePlacesPolicy.searchMonthly]:
+  sku==='DETAILS_LOCATION'?[limit(env.GOOGLE_PLACES_DETAILS_DAILY_LIMIT,60,300),googlePlacesPolicy.detailsMonthly]:[10,300];
+ for(const [period,cap] of [[p.day,daily],[p.month,monthly]] as const){
   const row=await env.DB.prepare('INSERT INTO google_places_usage(period,sku,count) VALUES(?,?,1) ON CONFLICT(period,sku) DO UPDATE SET count=count+1 WHERE count<? RETURNING count').bind(period,sku,cap).first();
   if(!row)throw new Failure(period===p.day?'GOOGLE_PLACES_DAILY_LIMIT':'GOOGLE_PLACES_MONTHLY_LIMIT',429);
  }
 }
-async function request(env:Env,url:string,init:RequestInit,sku:'SEARCH_IDS'|'DETAILS_LOCATION',signal:AbortSignal|undefined,counts:{searchCalls:number;detailsCalls:number}){
+async function request(env:Env,url:string,init:RequestInit,sku:PlacesSku,signal?:AbortSignal,counts?:{searchCalls:number;detailsCalls:number}){
  await reserve(env,sku);
- counts[sku==='SEARCH_IDS'?'searchCalls':'detailsCalls']++;
+ if(counts)counts[sku==='SEARCH_IDS'?'searchCalls':'detailsCalls']++;
  let r;try{r=await httpJson(url,{...init,signal},googlePlacesPolicy.requestMs);}catch{throw new Failure('GOOGLE_PLACES_UNAVAILABLE',503);}
  if(r.status===429)throw new Failure('GOOGLE_PLACES_RATE_LIMIT',429);
+ if(sku==='TRIAL_DETAILS_PRO'&&r.status===404)throw new Failure('GOOGLE_PLACE_NOT_FOUND');
  if([400,401,403].includes(r.status))throw new Failure('GOOGLE_PLACES_CONFIGURATION_ERROR',503);
  if(r.status!==200)throw new Failure('GOOGLE_PLACES_UNAVAILABLE',503);
  return r.data;
+}
+const trialFields=['id','displayName','formattedAddress','location','types','businessStatus','movedPlaceId'];
+const trialPlace=z.object({id:placeId,displayName:z.object({text:z.string().min(1).max(300)}).optional(),
+ formattedAddress:z.string().max(500).optional(),location:coordinate,types:z.array(z.string().max(100)).max(50).default([]),
+ businessStatus:z.string().optional(),movedPlaceId:z.string().optional()});
+function trialLookupHeaders(env:Env,fieldMask:string){
+ if(!env.GOOGLE_PLACES_KEY)throw new Failure('GOOGLE_PLACES_NOT_CONFIGURED',503);
+ return {'X-Goog-Api-Key':env.GOOGLE_PLACES_KEY,'X-Goog-FieldMask':fieldMask};
+}
+function verifiedTrialPlace(raw:unknown):TrialPlace|undefined{
+ const parsed=trialPlace.safeParse(raw);
+ if(!parsed.success)return;
+ const p=parsed.data,name=p.displayName?.text??p.formattedAddress;
+ if(!name||p.movedPlaceId||p.businessStatus?.startsWith('CLOSED_'))return;
+ return {id:p.id,name,address:p.formattedAddress??'',location:p.location,types:p.types,expires:now()+1800};
+}
+export async function searchTrialPlaces(query:string,env:Env){
+ const raw=await request(env,'https://places.googleapis.com/v1/places:searchText',{
+  method:'POST',headers:{...trialLookupHeaders(env,trialFields.map(field=>'places.'+field).join(',')),'Content-Type':'application/json'},
+  body:JSON.stringify({textQuery:query,regionCode:'KR',languageCode:'ko',pageSize:5})
+ },'TRIAL_SEARCH_PRO');
+ const parsed=z.object({places:z.array(z.unknown()).max(5).default([])}).safeParse(raw);
+ if(!parsed.success)throw new Failure('GOOGLE_PLACES_INVALID_RESPONSE',503);
+ return parsed.data.places.flatMap(raw=>{const place=verifiedTrialPlace(raw);return place?[place]:[];});
+}
+export async function lookupTrialPlace(id:string,env:Env){
+ placeId.parse(id);
+ const raw=await request(env,'https://places.googleapis.com/v1/places/'+encodeURIComponent(id)+'?languageCode=ko&regionCode=KR',{
+  headers:trialLookupHeaders(env,trialFields.join(','))
+ },'TRIAL_DETAILS_PRO');
+ const place=verifiedTrialPlace(raw);
+ if(!place||place.id!==id)throw new Failure('GOOGLE_PLACE_NOT_USABLE');
+ return place;
 }
 async function read(env:Env,id:string){return env.DB.prepare('SELECT point_hash,place_id,reference_json,reference_expires,state,reason,retry_after FROM google_place_mappings WHERE poi_id=?').bind(id).first<Row>();}
 function cached(point:Point,fingerprint:string,row:Row|null):MappingResult|undefined{

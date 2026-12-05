@@ -23,6 +23,11 @@ export function gpsNavigationCommand(point:{latitude:number;longitude:number},or
  return {command:'navigation_gps_request',body:body.data} as const;
 }
 const waypointBody=z.object({waypoints:z.string().regex(/^refId:[A-Za-z0-9_-]{10,512}(,refId:[A-Za-z0-9_-]{10,512})*$/)}).strict();
+export function waypointNavigationCommand(ids:readonly string[]){
+ const body=waypointBody.safeParse({waypoints:ids.map(id=>'refId:'+id).join(',')});
+ if(!body.success)throw new Failure('WAYPOINTS_SERIALIZATION_FAILED');
+ return {command:'navigation_waypoints_request',body:body.data} as const;
+}
 export function multiCapabilities(env:Env,stops?:Stop[]){
  const featureEnabled=['dry-run','enabled'].includes(env.TESLA_MULTI_STOP_MODE??''),live=env.TESLA_MULTI_STOP_MODE==='enabled'&&env.TESLA_MULTI_STOP_SEND_ENABLED==='true';
  return {featureEnabled,mode:!featureEnabled?'OFF':live?'EXPLICIT_CONSENT_REQUIRED':'DRY_RUN_ONLY',liveSendEnabled:live,
@@ -94,7 +99,7 @@ export const navigationAdapters:Record<NavigationStrategy,NavigationCommandAdapt
   const coverage=googlePlaceCoverage(stops);
   if(!coverage.complete){const error=new Failure('GOOGLE_PLACE_IDS_REQUIRED');error.context={waypointOrders:coverage.missing.map(p=>p.order)};throw error;}
   const ids=stops.map(p=>{const result=assessGooglePlace(p,p.googlePlace);if('reason'in result)throw new Failure('GOOGLE_PLACE_IDS_REQUIRED');return result.id;});
-  return [{command:'navigation_waypoints_request',body:waypointBody.parse({waypoints:ids.map(id=>'refId:'+id).join(',')})}];
+  return [waypointNavigationCommand(ids)];
  }},
  GPS_ORDERED:{strategy:'GPS_ORDERED',command:'navigation_gps_request',serialize(stops){
   validateStops(stops);

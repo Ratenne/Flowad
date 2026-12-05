@@ -19,9 +19,25 @@ for(const [city,latitude,longitude] of nationalOrigins){
  assert.equal(data.diagnostics.tableCalls,0);assert.equal(data.diagnostics.routeCalls,0);
  const verified=await fetch(new URL('/api/navigation/verify',origin),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,vehicleType:'ice',availableMinutes:180})});
  const selected=await verified.json();
- if(verified.status===200){assert.equal(selected.roadVerified,true);assert.equal(selected.route.status,'ROAD_ROUTED');assert.ok(selected.route.legs.every(l=>l.geometry?.length>=2&&l.geometry.every(p=>Number.isFinite(p.latitude)&&Number.isFinite(p.longitude))));}
+ let geometryPoints=0;
+ if(verified.status===200){
+  assert.equal(selected.roadVerified,true);assert.equal(selected.route.status,'ROAD_ROUTED');
+  assert.equal(selected.route.legs.length,selected.route.points.length-1);
+  assert.ok(selected.route.legs.every((leg,i)=>leg.fromOrder===i&&leg.toOrder===i+1&&leg.geometry===null&&leg.distanceKm>0&&leg.durationSeconds>0));
+  const proof=await fetch(new URL('/api/navigation/resolve',origin),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket:selected.navigationTicket})});
+  assert.equal(proof.status,200);
+  assert.deepEqual((await proof.json()).route.roadSummary.legs,selected.route.legs);
+  const geometry=await fetch(new URL('/api/navigation/geometry',origin),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket:selected.navigationTicket})});
+  const preview=await geometry.json();
+  assert.equal(geometry.status,200,JSON.stringify({city,error:preview.error}));
+  assert.ok(['PROVIDER_SIMPLIFIED','PROVIDER_GEOMETRY'].includes(preview.geometryStatus));
+  assert.equal(preview.legs.length,selected.route.legs.length);
+  assert.ok(preview.legs.every((leg,i)=>leg.fromOrder===i&&leg.toOrder===i+1&&leg.geometry?.length>=2&&
+   leg.geometry.every(p=>Number.isFinite(p.latitude)&&Number.isFinite(p.longitude))));
+  geometryPoints=preview.legs.reduce((sum,l)=>sum+l.geometry.length,0);
+ }
  else{assert.equal(selected.roadVerified,false);assert.ok(['WAYPOINT_TOO_FAR_FROM_ROAD','NO_ROAD_ROUTE'].includes(selected.error),JSON.stringify(selected));}
- const result={city,httpStatus:response.status,courses:data.courses.length,selectedRoadVerified:selected.roadVerified,selectedError:selected.error,geometryPoints:selected.roadVerified?selected.route.legs.reduce((sum,l)=>sum+l.geometry.length,0):0,elapsedMs:Math.round(performance.now()-start),diagnostics:data.diagnostics};
+ const result={city,httpStatus:response.status,courses:data.courses.length,selectedRoadVerified:selected.roadVerified,selectedError:selected.error,geometryPoints,elapsedMs:Math.round(performance.now()-start),diagnostics:data.diagnostics};
  results.push(result);console.log(JSON.stringify({event:'national_region_verified',...result}));
 }
 console.log('NATIONAL_VALIDATION_JSON='+JSON.stringify({mode:'ISOLATED_WORKER_D1_REAL_NATIONAL_OSRM',results}));

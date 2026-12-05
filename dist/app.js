@@ -9,7 +9,7 @@ import {hasFreshRoadProof,requestRoadVerification,roadRetryMessage,roadVerificat
 import {previewMarkup,actualRoadLegs,terrainKey} from './course-preview.js';
 import {connectionSection,integrations} from './ux-presentation.js';
 import {multiEntryMarkup,multiPreviewMarkup,multiResultMarkup} from './tesla-multi.js';
-import {bindGpsTrial,gpsTrialEntry} from './tesla-gps-trial.js';
+// import {bindGpsTrial,gpsTrialEntry} from './tesla-gps-trial.js';
 import {courseFromApi,bookmarkTemplate,restoreBookmarks,bookmarkCourse,arrivalTimes,applyVerifiedRoute} from './dynamic-courses.js';
 let routes=[];
 import {startTeslaLogin} from './tesla-login.js';
@@ -326,7 +326,7 @@ function renderDetail(id){const r=routeForDetail(id);if(!r)return;detailId=id;
  const min=courseMinutes(r),ep=evPlan(r);const departure=departureTimestamp($('#departure').value),arrivals=arrivalTimes(r,departure);const stops=r.spots.map((s,i)=>{const time=Number.isFinite(arrivals[i])?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(arrivals[i])):'재계산 후 안내';const kind=r.route?.points[i]?.type,label=({ORIGIN:'출발',RETURN:'복귀',DESTINATION:'최종 목적지'})[kind]||'경유 '+i;return `<li><small>${time} · ${label}</small><b>${safeText(s[0])}</b><p>${safeText(s[1])}</p></li>`}).join('');
 $('#detailContent').innerHTML=`<header class="detail-top"><div><p class="overline">${safeText(r.area)} · COURSE DETAIL</p><h2>${safeText(r.name)}</h2><p>${r.tags.join(' · ')}</p></div><button class="dialog-close" data-close-detail aria-label="코스 상세 닫기">${icon('close')}</button></header><div class="detail-scroll"><div><div class="detail-metrics"><div><span>코스 예상</span><strong>${timeText(min)}</strong></div><div><span>도로 거리</span><strong>약 ${r.km}km · ${r.route?.status==='ROAD_ROUTED'?'도로 경로':'추정'}</strong></div></div><h3 class="detail-section-title">이 길을 고른 이유</h3><ul class="detail-reasons">${(r.apiReasons||reasons(r)).slice(0,4).map(t=>`<li>${safeText(t)}</li>`).join('')}</ul>${state.vehicle==='ev'?`<div class="ev-box"><strong>${icon('bolt')}${evText(ep)}</strong>${ep.source} · 배터리 ${ep.battery}% · 예상 잔여 ${Number.isFinite(ep.remaining)?Math.round(ep.remaining):'미제공'}km · 예비 ${$('#reserve').value}%<br>충전소 정보는 별도 확인이 필요합니다. 실제 호환성·운영 상태와 충전 시간은 미확인입니다.<br><button class="button-secondary" data-mock-chargers="${r.id}">모의 충전소 확인</button><p id="mockChargingResult"></p></div>`:''}</div><div><h3 class="detail-section-title" style="margin-top:0">이렇게 다녀와요</h3><ol class="timeline">${stops}</ol><p class="detail-notice">${r.route?.status==='ROAD_ROUTED'?'실제 도로 연결을 확인했어요. 현재 통행·주차와 소요 시간은 달라질 수 있어요.':'거리·시간은 추정이에요. 선택한 코스의 도로 확인이 필요해요.'}<br>${r.route?.status==='ROAD_ROUTED'?'전체 경로는 도로 제공자의 거리와 예상 시간입니다. 차량 통행 가능 여부와 도착 시간은 바뀔 수 있습니다.':'실제 도로 연결은 아직 확인 전입니다.'} 미리보기에서 전체 코스와 방문 순서를 확인할 수 있어요.</p></div>${connectionSection(r,state.integration,!!window.FlowadNative?.postMessage,state.teslaConnected,state.teslaNavigationGranted,state.integration==='tesla'?state.teslaVehicleName:state.nativeVehicleName)}</div><footer class="detail-footer"><button class="detail-save ${saved.has(id)?'saved':''}" data-save="${id}" aria-pressed="${saved.has(id)}">${icon('bookmark')}${saved.has(id)?'저장됨':'저장하기'}</button><button class="button-secondary" data-drive-detail="${id}">주행 화면 미리보기${icon('arrow')}</button></footer>`;
  if(state.integration==='tesla'&&state.teslaConnected&&state.teslaMultiEnabled)$('#detailContent #teslaNavigationPreview')?.insertAdjacentHTML('beforebegin',multiEntryMarkup(id,true));
- if(state.integration==='tesla'&&state.teslaGpsTrialAvailable)$('#detailContent .navigation-panel')?.insertAdjacentHTML('beforeend',gpsTrialEntry(id));
+ // if(state.integration==='tesla'&&state.teslaGpsTrialAvailable)$('#detailContent .navigation-panel')?.insertAdjacentHTML('beforeend',gpsTrialEntry(id));
  paintTransferWeather();
 }
 function showDetail(id,{transfer=false}={}){
@@ -881,10 +881,9 @@ async function readTeslaStatus(){
   const r=await fetch('./api/tesla/status',{cache:'no-store'});if(!r.ok)throw Error('STATUS_UNAVAILABLE');
   const d=await r.json();teslaCsrf=d.csrf;
   const connected=d.connection==='CONNECTED',multiEnabled=d.multiNavigation?.featureEnabled===true,commands=d.commandsGranted===true;
-  const trialAvailable=d.gpsTrialAvailable===true;
-  const changed=state.teslaConnected!==connected||state.teslaMultiEnabled!==multiEnabled||state.teslaNavigationGranted!==commands||state.teslaGpsTrialAvailable!==trialAvailable;
+  const changed=state.teslaConnected!==connected||state.teslaMultiEnabled!==multiEnabled||state.teslaNavigationGranted!==commands;
   state.teslaConnected=connected;state.teslaMultiEnabled=multiEnabled;state.teslaNavigationGranted=commands;
-  state.teslaGpsTrialAvailable=trialAvailable;
+  $('#teslaWaypointsTrial').hidden=d.waypointsTrialAvailable!==true;
   state.teslaLocationGranted=d.locationGranted===true;
   state.teslaVehicleName=connected&&d.selectedVehicle?(d.vehicleName||'Tesla'):null;
   state.teslaVehicleCount=d.vehicleCount;
@@ -1308,6 +1307,7 @@ const navigationErrors={
  WRONG_NAVIGATION_MODE:'전송 방식이 바뀌었어요. 원하는 전송 방식을 다시 준비해 주세요.',
  COMMAND_TIMEOUT:'Tesla API 응답 시간이 초과됐습니다. 차량 화면을 확인하세요.',
  COMMAND_RESULT_UNKNOWN:'전송 결과가 불명확합니다. 차량 화면을 확인하세요.',
+ /* Archived GPS trial messages.
  GPS_TRIAL_IN_PROGRESS:'GPS 단계별 실차 검증을 먼저 완료하거나 중단하세요.',
  GPS_TRIAL_DISABLED:'이 환경에서는 GPS 단계별 실차 검증 전송이 꺼져 있습니다.',
  GPS_TRIAL_STEP_BLOCKED:'현재 단계의 차량 화면 결과를 먼저 확인하세요.',
@@ -1315,7 +1315,9 @@ const navigationErrors={
  GPS_TRIAL_NOT_FOUND:'테스트 계획을 찾을 수 없습니다. 세션 상태를 확인하세요.',
  GPS_TRIAL_STOP_REQUIRED:'테스트를 중단한 뒤 초기화하세요.',
  GPS_TRIAL_COPY_FAILED:'자동 복사가 제한됩니다. 결과 JSON 입력란에서 직접 복사하세요.'
+ */
 };
+/* Archived GPS trial event binding.
 bindGpsTrial($('#detailDialog'),{
  post:teslaPost,course:routeForDetail,origin:()=>state.location,verifiedTicket:verifiedRoadTicket,
  weatherBlock:transferWeatherBlock,locationGranted:()=>state.teslaLocationGranted,
@@ -1324,6 +1326,7 @@ bindGpsTrial($('#detailDialog'),{
  error:code=>navigationErrors[code],
  copy:async value=>{try{await navigator.clipboard.writeText(value);}catch{throw Error('GPS_TRIAL_COPY_FAILED');}}
 });
+*/
 function renderTeslaCommand(output,result){
  if(result.mode==='MULTI_STOP'){navigationPlan=result;output.innerHTML=multiResultMarkup(result);return;}
  navigationPlan=result;

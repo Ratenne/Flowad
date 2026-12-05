@@ -29,7 +29,7 @@
   <div id="trial" hidden>
     <section>
       <h2>방문 장소</h2>
-      <p>차량으로 접근할 수 있는 공개 장소를 2개 이상 선택하세요. OSRM이 찾은 주변 차량 도로와 Google Maps의 실제 진입로를 확인하세요. 주소 유형 시험에도 공개 주소를 사용하세요.</p>
+      <p>차량으로 접근할 수 있는 공개 장소를 2개 이상 선택하세요. Google Maps에서 실제 진입로를 확인하세요. 주소 유형 시험에도 공개 주소를 사용하세요.</p>
       <form id="verify">
         <label>Google Place ID <input id="placeId" maxlength="512" required></label>
         <button>Place ID 검증 및 추가</button>
@@ -45,6 +45,7 @@
       </form>
       <p>장소 정보 제공 Google Maps · <a target="_blank" rel="noopener noreferrer" href="https://developers.google.com/maps/documentation/javascript/examples/places-placeid-finder">Google Place ID Finder</a></p>
       <ol id="places"></ol>
+      <button id="roadCheck" type="button">OSRM 도로 확인 (선택)</button>
     </section>
     <section>
       <h2>요청 미리보기</h2>
@@ -52,7 +53,6 @@
       <p id="summary">장소를 검증한 뒤 Dry Run을 실행하세요.</p>
       <pre id="wire" hidden></pre>
       <label id="consentLabel" hidden><input id="consent" type="checkbox"> 차량이 정차 중이며 위 차량과 JSON을 확인했습니다. 기존 경로가 변경될 수 있음에 동의합니다.</label>
-      <label id="roadReviewLabel" hidden><input id="roadReview" type="checkbox"> OSRM이 도로 접근성을 확인하지 못한 장소의 실제 위치와 차량 진입 가능 여부를 직접 확인했습니다.</label>
       <button id="send" type="button" disabled>실제 차량으로 WAYPOINTS 전송</button>
       <p id="apiResult" role="status"></p>
     </section>

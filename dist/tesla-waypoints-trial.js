@@ -19,16 +19,14 @@ const errors={
  GOOGLE_PLACE_NOT_FOUND:'Google에서 해당 Place ID를 찾을 수 없습니다.',
  GOOGLE_PLACE_NOT_USABLE:'요청한 ID와 일치하는 사용 가능한 장소 정보를 받지 못했습니다.',
  GOOGLE_PLACE_IDS_REQUIRED:'장소별 Place ID 검증을 완료하세요.',
- ROAD_ACCESS_NOT_VERIFIED:'대표 좌표 100m 이내의 차량 도로를 확인하지 못했습니다.',
  ROAD_ACCESS_UNAVAILABLE:'OSRM 서비스 응답 실패 · 차량 접근성 미확인',
  ROAD_ACCESS_NO_SEGMENT:'100m 이내에 연결 가능한 차량 도로 없음',
  ROAD_ACCESS_SNAP_TOO_FAR:'차량 도로 스냅 거리 100m 초과',
  ROAD_ACCESS_CONNECTION_UNCONFIRMED:'선택한 장소 사이에 연결 가능한 차량 경로 미확인',
- OSRM_NEAREST_UNSUPPORTED:'OSRM nearest 미지원 · Dry Run에서 route 대체 검증',
+ OSRM_NEAREST_UNSUPPORTED:'OSRM nearest 미지원',
  OSRM_ROUTE_UNSUPPORTED:'OSRM route도 지원되지 않아 차량 접근성 미확인',
  OSRM_INVALID_ROAD_RESPONSE:'OSRM 응답 형식 오류 · 차량 접근성 미확인',
  ROAD_PROVIDER_RATE_LIMIT:'OSRM 요청 한도 초과 · 차량 접근성 미확인',
- ROAD_ACCESS_USER_REVIEW_REQUIRED:'도로 접근성 미확인 장소를 직접 확인하고 승인해야 합니다.',
  OSRM_ROUTE_DRIVING_ROAD_WITHIN_100M:'OSRM route 대체 검증 성공',
  NOT_VERIFIED:'차량 접근성 미확인',
  DRY_RUN_REQUIRED:'장소 또는 도로 검증 결과가 바뀌었습니다. Dry Run을 다시 실행하세요.',
@@ -72,13 +70,12 @@ const status=text=>{$('status').textContent=text;};
 function invalidate(){
  preview=null;
  $('consent').checked=false;
- $('roadReview').checked=false;
 }
 function consentAvailable(){
- return !needsRefresh&&(preview?.canSend||preview?.canSendWithManualReview)&&preview.expiresAt>Date.now()/1000;
+ return !needsRefresh&&preview?.canSend&&preview.expiresAt>Date.now()/1000;
 }
 function canSend(){
- return !busy&&consentAvailable()&&$('consent').checked&&(!preview.manualReviewRequired||$('roadReview').checked);
+ return !busy&&consentAvailable()&&$('consent').checked;
 }
 function render(){
  const locked=needsRefresh||!!(plan&&(plan.apiStatus!=='NOT_SENT'||plan.pending||plan.observation));
@@ -87,7 +84,7 @@ function render(){
   item.append(name,element('p',p.id));
   if(p.location){
    item.append(element('p',[p.address||'주소 미제공',p.types?.join(', ')||'유형 미제공',coords(p.location)].join(' · ')));
-   const detail=['Place ID 검증 성공','도로 접근 '+(p.roadAccessStatus==='VERIFIED'?'검증 성공':p.roadAccessStatus==='BLOCKED'?'차단':'미확인'),message(p.roadAccess)];
+   const detail=['Place ID 검증 성공','도로 참고 정보',message(p.roadAccess)];
    if(p.nearestUnsupported&&p.roadAccess!=='OSRM_NEAREST_UNSUPPORTED')detail.push('OSRM nearest 미지원');
    if(p.access)detail.push(coords(p.access.location)+' · '+p.access.meters.toFixed(1)+'m');
    item.append(element('p',detail.join(' · ')));
@@ -96,7 +93,6 @@ function render(){
    link.target='_blank';link.rel='noopener noreferrer';item.append(link);
   }
   const controls=[['up','위로',index===0],['down','아래로',index===draft.length-1],['remove','삭제',false]];
-  if(!p.access)controls.push(['verify','다시 검증',false]);
   if(p.location&&!p.name)controls.push(['details','Google 장소 정보 조회',false]);
   for(const [action,label,limit] of controls){
    const button=element('button',label);button.type='button';button.dataset.action=action;button.dataset.index=index;
@@ -111,11 +107,10 @@ function render(){
  for(const id of ['verify','search','reuse'])for(const control of $(id).elements)control.disabled=busy||locked;
  for(const button of $('searchResults').querySelectorAll('button'))button.disabled=busy||locked;
  $('dry').disabled=busy||locked||draft.length<2;
+ $('roadCheck').disabled=busy||locked||draft.length<2;
  $('send').disabled=!canSend();
  $('consentLabel').hidden=!consentAvailable();
- $('roadReviewLabel').hidden=!(consentAvailable()&&preview?.manualReviewRequired);
  $('consent').disabled=busy;
- $('roadReview').disabled=busy;
  $('wire').hidden=!preview?.dryRun;
  $('wire').textContent=preview?.dryRun?JSON.stringify(preview.dryRun.body,null,2):'';
  $('summary').textContent=preview?[
@@ -160,7 +155,7 @@ function readTrial(result){
   }
  }
  $('vehicleName').textContent='현재 차량 · '+result.vehicleName;
- $('trial').hidden=false;needsRefresh=false;$('consent').checked=false;$('roadReview').checked=false;
+ $('trial').hidden=false;needsRefresh=false;$('consent').checked=false;
 }
 async function run(operation){
  if(busy)return;
@@ -177,7 +172,7 @@ async function add(id,{refreshDetails=false}={}){
  const place=withDetails(result.place);
  if(index<0)draft.push(place);else draft[index]=place;
  saved=[place,...saved.filter(p=>p.id!==id)];
- status((place.name||place.id)+' · Place ID 검증 성공 · '+message(place.roadAccess));
+ status((place.name||place.id)+' · Place ID 검증 성공');
 }
 function form(id,operation){
  $(id).addEventListener('submit',event=>{event.preventDefault();const data=new FormData(event.currentTarget);void run(()=>operation(data));});
@@ -222,7 +217,7 @@ $('places').addEventListener('click',event=>{
  const button=event.target.closest('button[data-action]');if(!button)return;
  const index=Number(button.dataset.index),action=button.dataset.action;
  void run(async()=>{
-  if(action==='verify'||action==='details'){await add(draft[index].id,{refreshDetails:action==='details'});return;}
+  if(action==='details'){await add(draft[index].id,{refreshDetails:true});return;}
   invalidate();
   if(action==='remove')draft.splice(index,1);
   else{
@@ -235,26 +230,28 @@ $('places').addEventListener('click',event=>{
   [...controls].find(control=>!control.disabled&&control.dataset.index===String(Math.min(index,draft.length-1)))?.focus();
  });
 });
-$('dry').onclick=()=>run(async()=>{
- invalidate();const result=await trial('dry-run',{placeIds:draft.map(p=>p.id)});
- for(const place of (result.roadResults??[]).map(withDetails)){
+$('roadCheck').onclick=()=>run(async()=>{
+ const result=await trial('road-check',{placeIds:draft.map(p=>p.id)});
+ for(const place of result.roadResults.map(withDetails)){
   draft=draft.map(p=>p.id===place.id?place:p);
   saved=[place,...saved.filter(p=>p.id!==place.id)];
  }
+ if(plan)plan.roadResults=result.roadResults;
+ status('OSRM 도로 확인 결과를 방문 장소에 표시했습니다.');
+});
+$('dry').onclick=()=>run(async()=>{
+ invalidate();const result=await trial('dry-run',{placeIds:draft.map(p=>p.id)});
  preview=result;plan=result.planId?result:null;
  status(result.planId?'Dry Run 완료. 실제 차량 명령 0회.':'Dry Run에서 전송을 차단했습니다.');
 });
 $('consent').onchange=render;
-$('roadReview').onchange=render;
 $('send').onclick=()=>{
  if(!canSend())return;
  void run(async()=>{
-  const {planId,dryRun,manualReviewRequired}=preview;
-  const confirmUnverifiedRoadAccess=manualReviewRequired&&$('roadReview').checked;
+  const {planId,dryRun}=preview;
   needsRefresh=true;invalidate();
   try{
-   plan=await trial('send',{planId,approval:dryRun.approval,parked:true,acceptRouteReplacement:true,
-    ...(manualReviewRequired?{confirmUnverifiedRoadAccess}:{})});
+   plan=await trial('send',{planId,approval:dryRun.approval,parked:true,acceptRouteReplacement:true});
    preview=plan;needsRefresh=false;status(statuses[plan.apiStatus]);
   }catch(e){
    status(message(e.message)+' · 상태를 갱신하고 차량 화면을 확인하세요.');

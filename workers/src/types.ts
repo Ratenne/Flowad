@@ -78,7 +78,7 @@ export interface TrialPlace extends TrialPlaceEvidence {
   name:string; address:string; types:string[];
 }
 export interface WaypointsTrial {
-  placeIds:string[]; vehicleName:string; dryRunApproval?:string; roadEvidenceHash?:string; roadAccessConfirmation?:'USER_REPORTED';
+  placeIds:string[]; vehicleName:string; dryRunApproval?:string; placeEvidenceHash?:string;
   diagnostics?:{httpStatus:number|null; result:boolean|null; reason:string|null; elapsedMs:number|null};
   observation?:import('./tesla-waypoints-trial').TrialObservation;
 }

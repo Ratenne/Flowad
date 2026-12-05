@@ -26,7 +26,7 @@ const places=['fixture_place_aaa','fixture_place_bbb'].map((id,i)=>({
  id,name:i?'장소 B':'장소 A',address:'공개 주소',types:['tourist_attraction'],location:{latitude:37,longitude:127},
  access:{location:{latitude:37,longitude:127},meters:0},roadAccess:'OSRM_DRIVING_ROAD_WITHIN_100M'
 }));
-let serverPlan,manualReview=false;
+let serverPlan;
 const response=data=>({ok:true,status:200,json:async()=>data});
 const fetch=async(url,init)=>{
  if(url.endsWith('/tesla/status'))return response({csrf:'test-csrf',waypointsTrialAvailable:true,connection:'CONNECTED',commandsGranted:true,selectedVehicle:true,vehicleName:'시험 차량'});
@@ -35,13 +35,14 @@ const fetch=async(url,init)=>{
   if(action==='status')return {savedPlaces:places,vehicleName:'시험 차량',plan:null,liveEnabled:true};
   if(action==='search')return {places};
   if(action==='verify')return {place:places.find(p=>p.id===body.placeId)};
+  if(action==='road-check')return {roadResults:places.map(p=>({...p,access:undefined,roadAccess:'ROAD_ACCESS_UNAVAILABLE',roadAccessStatus:'NOT_VERIFIED'}))};
   if(action==='dry-run'){
    serverPlan={planId:'test-plan',command:'navigation_waypoints_request',vehicleName:'시험 차량',apiStatus:'NOT_SENT',
-    attemptedCommands:0,canSend:!manualReview,manualReviewRequired:manualReview,canSendWithManualReview:manualReview,expiresAt:Date.now()/1000+300,placeCount:2,verifiedCount:2,requestedOrder:body.placeIds,
+    attemptedCommands:0,canSend:true,expiresAt:Date.now()/1000+300,placeCount:2,verifiedCount:2,requestedOrder:body.placeIds,
     dryRun:{approval:'test-approval',plannedCommandCount:1,body:{waypoints:body.placeIds.map(id=>'refId:'+id).join(',')}}};
    return serverPlan;
   }
-  if(action==='send')return {...serverPlan,apiStatus:'ACCEPTED',attemptedCommands:1,canSend:false,canSendWithManualReview:false,pending:true};
+  if(action==='send')return {...serverPlan,apiStatus:'ACCEPTED',attemptedCommands:1,canSend:false,pending:true};
   if(action==='report')return {...serverPlan,apiStatus:'ACCEPTED',attemptedCommands:1,canSend:false,observation:{source:'USER_REPORTED',...body.observation}};
   if(action==='reset')return {plan:null};
   throw Error(action);
@@ -94,19 +95,17 @@ assert.equal(nodes.places.children.length,0);
 assert.equal(nodes.send.disabled,true);
 console.log('PASS: WAYPOINTS UI search, reuse, ordering, Dry Run, consent, single send, observation, JSON copy and reset.');
 
-manualReview=true;
 for(const place of places){
  nodes.placeId.value=place.id;await submit('verify');
 }
+assert.equal(calls.filter(c=>c.action==='road-check').length,0);
+await nodes.roadCheck.onclick();
+assert.equal(calls.at(-1).action,'road-check');
 await nodes.dry.onclick();
-assert.equal(nodes.roadReviewLabel.hidden,false);
+assert.equal(calls.at(-1).action,'dry-run');
 nodes.consent.checked=true;nodes.consent.onchange();
-assert.equal(nodes.send.disabled,true);
-nodes.send.onclick();await settle();
-assert.equal(calls.filter(c=>c.action==='send').length,1);
-nodes.roadReview.checked=true;nodes.roadReview.onchange();
 assert.equal(nodes.send.disabled,false);
 nodes.send.onclick();await settle();
 assert.equal(calls.filter(c=>c.action==='send').length,2);
-assert.equal(calls.at(-1).body.confirmUnverifiedRoadAccess,true);
-console.log('PASS: separate UI approval is required for unavailable OSRM road evidence.');
+assert.equal(calls.filter(c=>c.action==='road-check').length,1);
+console.log('PASS: road lookup only runs on request and its failure does not block WAYPOINTS consent or send.');

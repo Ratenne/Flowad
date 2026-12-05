@@ -122,13 +122,11 @@ export async function checkTrialRoads(places:TrialPlaceEvidence[],env:Env,neares
  }
 }
 
-// A confirmed failure persists until new road evidence replaces it. An
-// outage on a later retry cannot turn that failure into an override.
+// Retain a confirmed road failure in the optional result if a later check
+// cannot reach OSRM or cannot interpret its reply.
 export function preserveRoadFailure(previous:TrialPlaceEvidence,place:TrialPlaceEvidence){
- if(!place.access&&previous.roadIssue&&!roadReviewAllowed(previous.roadIssue)&&roadReviewAllowed(place.roadIssue))
-  place.roadIssue=previous.roadIssue;
-}
-export function roadReviewAllowed(issue:TrialRoadIssue|undefined){
- return issue==='ROAD_ACCESS_UNAVAILABLE'||issue==='OSRM_NEAREST_UNSUPPORTED'||issue==='OSRM_ROUTE_UNSUPPORTED'||issue==='OSRM_INVALID_ROAD_RESPONSE'||
-  issue==='ROAD_PROVIDER_RATE_LIMIT';
+ const definite=previous.roadIssue==='ROAD_ACCESS_NO_SEGMENT'||previous.roadIssue==='ROAD_ACCESS_SNAP_TOO_FAR';
+ const unavailable=place.roadIssue==='ROAD_ACCESS_UNAVAILABLE'||place.roadIssue==='OSRM_NEAREST_UNSUPPORTED'||
+  place.roadIssue==='OSRM_ROUTE_UNSUPPORTED'||place.roadIssue==='OSRM_INVALID_ROAD_RESPONSE'||place.roadIssue==='ROAD_PROVIDER_RATE_LIMIT';
+ if(!place.access&&definite&&unavailable)place.roadIssue=previous.roadIssue;
 }

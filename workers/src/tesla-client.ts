@@ -31,10 +31,16 @@ export class TeslaClient {
     const s=this.lease.data;
     if(!s.tokens)throw new Failure('NOT_CONNECTED');
     if(now()>=s.tokens.expires-30){
-      const refresh=s.tokens.refresh;
-      // Persist consumption BEFORE single-use refresh. A crash/timeout requires login,
-      // never a second use of an upstream refresh token with an unknown outcome.
-      delete s.tokens;await this.lease.save();
+      const previous=s.tokens;
+      const refresh=previous.refresh;
+      // Tesla allows recovery with the most recently used refresh token for up to 24 hours.
+      // Persist the first attempt under the session lease before sending the exchange.
+      const attemptedAt=previous.refreshAttemptAt??now();
+      if(now()-attemptedAt>=23*60*60){
+        delete s.tokens;s.vehicles={};delete s.vehicleNames;delete s.selected;
+        await this.lease.save();throw new Failure('REAUTH_REQUIRED');
+      }
+      s.tokens={...previous,refreshAttemptAt:attemptedAt};await this.lease.save();
       try {
         const t=acceptTokens(s,await this.token({grant_type:'refresh_token',client_id:this.env.TESLA_CLIENT_ID??'',refresh_token:refresh}));
         if(t.scope!==undefined){
@@ -42,7 +48,16 @@ export class TeslaClient {
           s.commands=hasScope(t,'vehicle_cmds');
         }
         await this.lease.save();
-      } catch {s.vehicles={};delete s.vehicleNames;delete s.selected;delete s.tokens;await this.lease.save();throw new Failure('REAUTH_REQUIRED');}
+      } catch(error) {
+        if(error instanceof Failure&&error.code==='REAUTH_REQUIRED'){
+          s.vehicles={};delete s.vehicleNames;delete s.selected;delete s.tokens;
+          await this.lease.save();throw error;
+        }
+        // Keep encrypted credentials on transient or uncertain outcomes, never
+        // expose an expired access token, and retry only on a later request.
+        s.tokens={...previous,refreshAttemptAt:attemptedAt};
+        await this.lease.save();throw new Failure('SERVICE_UNAVAILABLE',503);
+      }
     }
     return s.tokens!.access;
   }

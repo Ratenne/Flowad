@@ -114,7 +114,7 @@ export interface Plan {
   vehicleStatus: 'VEHICLE_NOT_CONFIRMED' | 'VEHICLE_CONFIRMED'; pending: boolean; error?: string;
 }
 export interface Session {
-  csrf: string; tokens?: { access: string; refresh: string; expires: number };
+  csrf: string; tokens?: { access: string; refresh: string; expires: number; refreshAttemptAt?: number };
   state?: string; requestedLocation?: boolean; requestedCommands?: boolean;
   locationGranted?: boolean; commands?: boolean; returnTo?: string;
   work?: { selectionToken:string; name:string; intent:'details'|'transfer'; km:number; minutes:number; expiresAt:number; ready:boolean };

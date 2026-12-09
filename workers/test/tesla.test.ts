@@ -157,13 +157,42 @@ describe('Tesla OAuth and Fleet mock-only',()=>{
     expect(JSON.stringify(data)).not.toContain(synthetic[1]);
     expect(api).toHaveBeenCalledOnce();
   });
-  it('serializes single-use token rotation, persists new refresh and does not reuse an uncertain refresh',async()=>{
+  it('serializes token rotation and recovers an uncertain exchange within Tesla grace period',async()=>{
     const a=await authenticated({tokens:{access:'expired',refresh:'single-use',expires:now()-1}},oauth());let refreshes=0;
     external((url,init)=>{if(url===TOKEN){refreshes++;expect(String(init?.body)).toContain('single-use');return json(token);}expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer mock-access');return json({response:[]});});
     expect((await a.post('vehicles')).status).toBe(200);expect((await a.post('vehicles')).status).toBe(200);expect(refreshes).toBe(1);
     const l=await new Sessions(a.env).open(a.id);expect(l.data.tokens?.refresh).toBe('mock-refresh');await l.save(true);
     const b=await authenticated({tokens:{access:'expired',refresh:'do-not-retry',expires:now()-1}},oauth());const fn=external(()=>{throw new Error('network lost');});
-    expect(await(await b.post('vehicles')).json()).toEqual({error:'REAUTH_REQUIRED'});await b.post('vehicles');expect(fn).toHaveBeenCalledTimes(1);
+    expect(await(await call('/api/tesla/status',undefined,{headers:b.headers,env:b.env})).json()).toEqual({error:'SERVICE_UNAVAILABLE'});expect(fn).toHaveBeenCalledTimes(3);
+    const saved=await new Sessions(b.env).open(b.id);expect(saved.data.tokens?.refresh).toBe('do-not-retry');expect(saved.data.tokens?.refreshAttemptAt).toBeDefined();await saved.save(true);
+    external((url)=>url===TOKEN?json({...token,refresh_token:'recovered'}):json({response:[]}));
+    const restored=await call('/api/tesla/status',undefined,{headers:b.headers,env:b.env});
+    expect(await restored.json()).toMatchObject({connection:'CONNECTED'});
+    expect(restored.headers.get('Set-Cookie')).toContain('Max-Age=2592000');
+    const recovered=await new Sessions(b.env).open(b.id);expect(recovered.data.tokens?.refresh).toBe('recovered');expect(recovered.data.tokens?.refreshAttemptAt).toBeUndefined();await recovered.save(true);
+  });
+  it('retries a transient refresh in the same status request and persists the rotated token',async()=>{
+    const a=await authenticated({tokens:{access:'expired',refresh:'retry-refresh',expires:now()-1}},oauth());
+    let attempts=0;
+    const upstream=external((url,init)=>{
+      expect(url).toBe(TOKEN);
+      expect(new URLSearchParams(String(init?.body)).get('refresh_token')).toBe('retry-refresh');
+      if(++attempts===1)return json({},503);
+      return json({...token,refresh_token:'rotated-after-retry'});
+    });
+    const response=await call('/api/tesla/status',undefined,{headers:a.headers,env:a.env});
+    expect(await response.json()).toMatchObject({connection:'CONNECTED'});
+    expect(upstream).toHaveBeenCalledTimes(2);
+    const saved=await new Sessions(a.env).open(a.id);expect(saved.data.tokens?.refresh).toBe('rotated-after-retry');await saved.save(true);
+  });
+  it('defers a rate-limited refresh and honors its persisted cooldown on subsequent requests',async()=>{
+    const a=await authenticated({tokens:{access:'expired',refresh:'rate-limited',expires:now()-1}},oauth());
+    const upstream=external(()=>new Response('{}',{status:429,headers:{'Retry-After':'60'}}));
+    const status=()=>call('/api/tesla/status',undefined,{headers:a.headers,env:a.env});
+    expect((await status()).status).toBe(503);
+    expect((await status()).status).toBe(503);
+    expect(upstream).toHaveBeenCalledOnce();
+    const saved=await new Sessions(a.env).open(a.id);expect(saved.data.tokens?.refresh).toBe('rate-limited');expect(saved.data.tokens?.refreshRetryAt).toBeGreaterThan(now());await saved.save(true);
   });
   it.each([[401,'REAUTH_REQUIRED'],[403,'VEHICLE_LIST_PERMISSION_DENIED'],[404,'VEHICLE_LIST_ENDPOINT_UNAVAILABLE'],[412,'PRECONDITION_FAILED'],[402,'PAYMENT_REQUIRED'],[421,'INCORRECT_REGION'],[429,'VEHICLE_LIST_SERVICE_UNAVAILABLE'],[500,'VEHICLE_LIST_SERVICE_UNAVAILABLE']])('keeps Tesla HTTP %i error classification',async(status,code)=>{const a=await authenticated();external(()=>json({},Number(status)));const r=await a.post('vehicles');expect(r.status).toBe(400);expect(await r.json()).toEqual({error:code});});
   it('rejects malformed vehicle/token responses without returning upstream bodies',async()=>{const a=await authenticated();external(()=>json({response:[{secret:'do-not-return'}]}));const r=await a.post('vehicles');expect(await r.json()).toEqual({error:'INVALID_RESPONSE'});const b=await login();external(()=>json({access_token:'secret'}));const cb=await call('/api/tesla/callback?state='+b.state+'&code=x',undefined,{headers:b.headers,env:b.env});expect(await cb.json()).toEqual({error:'TOKEN_RESPONSE_INVALID'});});

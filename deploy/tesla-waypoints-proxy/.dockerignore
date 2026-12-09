@@ -9,3 +9,9 @@
 !reference.go
 !sdk-observer.patch
 !with-sdk.sh
+!experimental.go
+!python.go
+!python_reference.py
+!python-common.lock
+!python-1.24.0.lock
+!python-1.25.0.lock

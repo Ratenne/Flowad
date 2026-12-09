@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/url"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	carserver "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/carserver"
 	universal "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/universalmessage"
 	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -23,7 +26,20 @@ var errRegionMismatch = protocol.NewError("unexpected Fleet API origin", false, 
 
 type vcpDiagnostics struct {
 	ProxyImplementation            string   `json:"proxyImplementation"`
-	SDKCommit                      string   `json:"sdkCommit"`
+	SDKCommit                      *string  `json:"sdkCommit"`
+	SDKName                        string   `json:"sdkName,omitempty"`
+	SDKVersion                     string   `json:"sdkVersion,omitempty"`
+	ProtocolVersion                string   `json:"protocolVersion,omitempty"`
+	ProtobufVersion                string   `json:"protobufVersion,omitempty"`
+	WaypointsFormat                string   `json:"waypointsFormat,omitempty"`
+	CommandFieldNumber             *int     `json:"commandFieldNumber,omitempty"`
+	CommandDomain                  string   `json:"commandDomain,omitempty"`
+	RequestAuthMethod              string   `json:"requestAuthMethod,omitempty"`
+	RequestFlags                   *uint32  `json:"requestFlags,omitempty"`
+	EncryptResponseRequested       *bool    `json:"encryptResponseRequested,omitempty"`
+	TripPlanOptionsPresent         *bool    `json:"tripPlanOptionsPresent,omitempty"`
+	CommandPayloadBytes            *int     `json:"commandPayloadBytes,omitempty"`
+	CommandPayloadSha256           string   `json:"commandPayloadSha256,omitempty"`
 	FailureStage                   string   `json:"failureStage,omitempty"`
 	SessionEstablished             *bool    `json:"sessionEstablished"`
 	SessionDomains                 []string `json:"sessionDomains"`
@@ -73,7 +89,7 @@ func ptr[T any](v T) *T { return &v }
 
 func newTrace(implementation string, domains ...universal.Domain) *trace {
 	d := vcpDiagnostics{
-		ProxyImplementation: implementation, SDKCommit: sdkCommit, AuthMethod: "HMAC",
+		ProxyImplementation: implementation, SDKCommit: ptr(sdkCommit), SDKName: "vehicle-command", AuthMethod: "HMAC",
 		SuccessDecision:       "RESPONSE_DIAGNOSTICS_UNAVAILABLE",
 		SessionRequestDomains: []string{}, UnknownFieldNumbers: []int{},
 	}
@@ -139,6 +155,36 @@ func (t *trace) ActionPayload(payload []byte) {
 	if t.actionPayload != nil {
 		t.actionPayload(payload)
 	}
+}
+
+// ActionRequest reads the exact serialized envelope before Fleet transport.
+func (t *trace) ActionRequest(packet []byte) {
+	var envelope universal.RoutableMessage
+	if proto.Unmarshal(packet, &envelope) != nil {
+		return
+	}
+	payload := envelope.GetProtobufMessageAsBytes()
+	var action carserver.Action
+	if proto.Unmarshal(payload, &action) != nil {
+		return
+	}
+	req := action.GetVehicleAction().GetNavigationWaypointsRequest()
+	if req == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.data.CommandFieldNumber = ptr(int(action.GetVehicleAction().ProtoReflect().Descriptor().Fields().ByName("navigationWaypointsRequest").Number()))
+	t.data.CommandDomain = envelope.GetToDestination().GetDomain().String()
+	if envelope.GetSignatureData().GetHMAC_PersonalizedData() != nil {
+		t.data.RequestAuthMethod = "HMAC"
+	}
+	t.data.RequestFlags = ptr(envelope.GetFlags())
+	t.data.EncryptResponseRequested = ptr(envelope.GetFlags()&(1<<universal.Flags_FLAG_ENCRYPT_RESPONSE) != 0)
+	t.data.TripPlanOptionsPresent = ptr(req.GetTripPlanOptions() != nil)
+	t.data.CommandPayloadBytes = ptr(len(payload))
+	sum := sha256.Sum256(payload)
+	t.data.CommandPayloadSha256 = hex.EncodeToString(sum[:])
 }
 
 func (t *trace) ActionResponse(message *universal.RoutableMessage, payloadBytes int, encrypted bool, authErr error) {

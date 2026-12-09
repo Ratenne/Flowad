@@ -1,5 +1,5 @@
 diff --git a/internal/dispatcher/dispatcher.go b/internal/dispatcher/dispatcher.go
-index fabf5a3..de35ac6 100644
+index fabf5a3..75c3399 100644
 --- a/internal/dispatcher/dispatcher.go
 +++ b/internal/dispatcher/dispatcher.go
 @@ -7,0 +8 @@ import (
@@ -27,6 +27,10 @@ index fabf5a3..de35ac6 100644
 +		observer = vcpobserve.From(ctx)
 +	}
 +	resp := d.createHandler(&key, authentication.RequestID(message), observer)
+@@ -437,0 +452,3 @@ func (d *Dispatcher) Send(ctx context.Context, message *universal.RoutableMessag
++	if observer != nil {
++		observer.ActionRequest(encodedMessage)
++	}
 diff --git a/internal/dispatcher/receiver.go b/internal/dispatcher/receiver.go
 index f3a94e3..c34b15d 100644
 --- a/internal/dispatcher/receiver.go
@@ -122,10 +126,10 @@ index 99cbf75..76f3e3f 100644
 +	if err != nil {
 diff --git a/pkg/vcpobserve/observe.go b/pkg/vcpobserve/observe.go
 new file mode 100644
-index 0000000..75438fe
+index 0000000..11662b3
 --- /dev/null
 +++ b/pkg/vcpobserve/observe.go
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,51 @@
 +// Package vcpobserve supplies request-scoped hooks for Flowad's signed WAYPOINTS trial.
 +package vcpobserve
 +
@@ -143,6 +147,7 @@ index 0000000..75438fe
 +	FleetEnvelope(int, error)
 +	ActionResponse(*universal.RoutableMessage, int, bool, error)
 +	ActionPayload([]byte)
++	ActionRequest([]byte)
 +	CarServerResponse([]byte, *carserver.Response, error)
 +	SessionResult(error)
 +	SDKResult(error)

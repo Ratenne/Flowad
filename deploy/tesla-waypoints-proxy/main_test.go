@@ -207,3 +207,55 @@ func TestSignedFleetConnectorSendsActionOnce(t *testing.T) {
 		t.Fatal(res)
 	}
 }
+
+func TestExperimentRoutesKeepRawBodyAndProductionPlaceOnly(t *testing.T) {
+	s := testSigner()
+	s.experimental = true
+	expected := `대구 동구 동대구로 550, 대구 중구 국채보상로 670 "동문"`
+	payload, _ := json.Marshal(map[string]string{"waypoints": expected})
+	customCalls, referenceCalls, pythonCalls := 0, 0, 0
+	s.send = func(_ context.Context, _, _, wire string) result {
+		customCalls++
+		if wire != expected {
+			t.Fatal("custom changed raw UTF-8")
+		}
+		return result{}
+	}
+	s.reference = func(_ context.Context, _, _ string, body []byte) result {
+		referenceCalls++
+		if !bytes.Equal(payload, body) {
+			t.Fatal("reference changed body")
+		}
+		return result{}
+	}
+	s.python = map[string]sender{"1.24.0": func(_ context.Context, _, _, _ string) result {
+		pythonCalls++
+		return result{}
+	}}
+	tests := []struct {
+		prefix, body string
+		status       int
+	}{
+		{"", string(payload), 400},
+		{"/trial/raw_address", string(payload), 200},
+		{"/reference/trial/raw_waypoints", string(payload), 200},
+		{"/trial/raw_coordinates", `{"waypoints":"91,128,35,128"}`, 400},
+		{"/trial/raw_waypoints", `{"waypoints":"a\u0000b"}`, 400},
+		{"/python/1.24.0/trial/raw_waypoints", string(payload), 404},
+		{"/python/1.24.0", string(payload), 400},
+		{"/python/1.24.0", `{"waypoints":"` + sampleOrder + `"}`, 200},
+		{"/python/1.25.0", `{"waypoints":"` + sampleOrder + `"}`, 404},
+	}
+	for i, tc := range tests {
+		req := testRequest(s, "POST", tc.prefix+samplePath, tc.body, strings.Repeat(string(rune('i'+i)), 43), s.instance)
+		if w := serve(s, req); w.Code != tc.status {
+			t.Fatalf("%s returned %d, want %d", tc.prefix, w.Code, tc.status)
+		}
+	}
+	if customCalls != 1 || referenceCalls != 1 || pythonCalls != 1 {
+		t.Fatal("bad implementation dispatch counts")
+	}
+	if got, err := parseWaypointsFormat([]byte(`{"waypoints":"+35.001, 128.1;35.0,128.2"}`), "RAW_COORDINATES"); err != nil || got != "+35.001, 128.1;35.0,128.2" {
+		t.Fatal("coordinate string changed")
+	}
+}

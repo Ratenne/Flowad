@@ -106,3 +106,25 @@ Reference는 Smart Routes 애드온이 실행하는 tesla-http-proxy와 같은 S
 5. 장애 시 두 호스트에서 Reference 플래그를 끈다. 코드 롤백이 필요하면 Render의 이전 정상 배포를 먼저 되돌리고 Cloudflare에서 이전 활성 버전을 복원한다. 공개 URL 및 키를 유지한다.
 
 Render Free의 0.1 CPU, 512 MB, 월 750시간과 빌드·전송량 한도는 그대로 적용된다. 새 서비스, 추가 인스턴스, 주기적 keep-alive가 필요 없다. Tesla API 사용료 및 계정 청구 한도는 호스팅 한도와 별도다. [Render 사양](https://render.com/docs/compute-plans) · [Render 무료 한도](https://render.com/docs/free) · [Tesla 사용료](https://developer.tesla.com/docs/fleet-api/billing-and-limits)
+
+## Go 입력 형식과 Maps2Tesla Python 비교
+
+독립 시험에는 기존 두 Go 구현의 Place ID, 좌표, 주소, Raw와 Python의 검증된 Place ID가 있다. 주소는 UTF-8 원문을 쉼표로 잇는다. 주소 속 쉼표가 구분자로 처리될 수 있다. 좌표는 순서를 유지해 `lat,lon,lat,lon`으로 만들며, 사용자가 숫자와 순서를 유지한 채 구분자를 바꿀 수 있다. Raw는 공백을 포함한 전체 문자열을 보존한다. 실험 문자열은 최대 UTF-8 4,096바이트다. Maps2Tesla 작성자는 특정 실차에서 좌표와 주소가 무시됐다고 기록했다. [Maps2Tesla 전송 코드](https://github.com/turu18-max/maps2tesla/blob/c8370f55fd00a948ad503e97384dd7470ddd77a1/app/sender.py) · [좌표 실차 관찰](https://github.com/turu18-max/maps2tesla/blob/c8370f55fd00a948ad503e97384dd7470ddd77a1/app/snap.py)
+
+| 대상 | 실제 Body 예시 |
+|---|---|
+| Place ID (Go·Python) | `{"waypoints":"refId:TestGooglePlaceB,refId:TestGooglePlaceA"}` |
+| 좌표 (Go) | `{"waypoints":"35.877416,128.627487,35.876314,128.597074"}` |
+| 주소 (Go) | `{"waypoints":"대구광역시 동구 동대구로 550,대구광역시 중구 국채보상로 670"}` |
+| Raw (Go) | `{"waypoints":"실험자가 입력한 문자열"}` |
+
+Python 3.13에서는 `tesla-fleet-api 1.24.0 / tesla-protocol 6.3.0`과 `1.25.0 / 6.3.2`를 격리해 빌드한다. 두 프로파일의 Protobuf는 7.36.2다. Go가 기존 HMAC·nonce와 차량별 동시 전송 제한을 적용한 뒤 요청당 Python 프로세스 하나를 실행한다. Python SDK는 기존 Access Token과 파일의 EC 키를 받아 자체 인증·세션·서명을 수행한다. 화면 로그인, 토큰 갱신, 깨우기, 리다이렉트 및 다른 명령 실행 경로는 추가하지 않았다. SDK의 WAIT 재시도는 두 번째 Fleet Action 경계에서 차단한다. [Maps2Tesla 공개 빌드](https://github.com/turu18-max/maps2tesla/actions/runs/45183108036/job/137721692065) · [Teslemetry Python SDK](https://github.com/Teslemetry/python-tesla-fleet-api)
+
+서명 직전/전송 경계에서 읽은 동일 fixture의 CarServer Action은 52바이트이며 Go와 두 Python 프로파일의 SHA-256이 동일하다. VehicleAction 필드 90과 waypoints 필드는 같고 TripPlanOptions가 생략된다. Go HMAC 봉투는 flags 2, Python HMAC 봉투는 flags 0이다. Python에서 평문을 받으면 VCP 응답 인증은 false로 표시한다. 암호화 응답이 CarServer 파싱까지 도달하면 기존 SDK의 AES-GCM 검증과 재생 검사를 통과한 것으로 기록한다. Domain, 플래그, 실패 단계와 알 수 없는 필드는 아래 코드 및 fixture로 재현할 수 있다. [Go 진단](diagnostics.go) · [Python 진단](python_reference.py) · [공통 fixture](payload_fixture.json)
+
+### 활성화와 롤백
+
+1. 같은 Render Free 서비스에 새 커밋을 배포한다. 기존 Go Place ID 경로의 Capability 버전은 유지한다. Render에 `TESLA_WAYPOINTS_FORMATS_ENABLED=true` 및 `TESLA_WAYPOINTS_PYTHON_ENABLED=true`를 설정한다.
+2. Render `/readyz`가 200인지, 새 Capability 경로가 미인증 요청을 403으로 거절하는지 확인한다. `/python/1.24.0/capabilities`, `/python/1.25.0/capabilities`, `/trial/raw_coordinates/capabilities`가 비교 대상이다. Python Raw/주소/좌표 경로는 404다.
+3. 기존 바인딩을 유지하면서 Cloudflare Worker에 같은 두 플래그를 설정한다. 독립 화면에서 구현·프로파일과 입력을 바꾸어 Dry Run을 실행한다. 입력 형식을 바꾸며 같은 비교 그룹에 추가할 때는 같은 장소와 순서임을 직접 확인한다.
+4. 비활성화는 두 환경에서 플래그를 끈다. 코드 문제가 있으면 알려진 이전 Render 및 Worker 버전으로 되돌린다. 별도 인스턴스나 keep-alive는 없다. [Render Free](https://render.com/docs/free) · [CPU·메모리 한도](https://render.com/docs/compute-plans)

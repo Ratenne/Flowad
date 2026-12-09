@@ -28,7 +28,7 @@
     </form>
   </section>
   <div id="trial" hidden>
-    <section>
+    <section id="placeEntry">
       <h2>방문 장소</h2>
       <p>차량으로 접근할 수 있는 공개 장소를 2개 이상 선택하고 Google Maps에서 실제 진입로를 확인하세요.</p>
       <div id="courseSuggestions" hidden><p>추천 코스의 공개 장소를 검색해 추가할 수 있습니다. 전송할 장소와 방문 순서를 확인하세요.</p><div id="courseSearchButtons"></div></div>
@@ -55,8 +55,32 @@
         <legend>비교 테스트 조건</legend>
         <label>Proxy 구현 <select id="proxyImplementation">
           <option value="FLOWAD_CUSTOM">Flowad Custom Proxy</option>
-          <option value="TESLA_HTTP_REFERENCE">Tesla HTTP Proxy Reference</option>
+          <option id="goReferenceOption" value="TESLA_HTTP_REFERENCE">Tesla HTTP Proxy Reference</option>
+          <option id="pythonReferenceOption" value="TESLA_PYTHON_REFERENCE" hidden>Maps2Tesla Python Reference</option>
         </select></label>
+        <label id="sdkLabel" hidden>Python SDK <select id="pythonProfile">
+          <option value="1.24.0">1.24.0 · Protocol 6.3.0</option>
+          <option value="1.25.0">1.25.0 · Protocol 6.3.2</option>
+        </select></label>
+        <label id="formatLabel" hidden>경유지 형식 <select id="waypointsFormat">
+          <option value="PLACE_ID">Google Place ID</option>
+          <option value="RAW_COORDINATES">위도·경도 직접 전달</option>
+          <option value="RAW_ADDRESS">주소 문자열 직접 전달</option>
+          <option value="RAW_WAYPOINTS">Raw WAYPOINTS 문자열</option>
+        </select></label>
+        <label id="coordinateLabel" hidden>WGS84 위도,경도 (경유지당 한 줄)
+          <textarea id="coordinateEntries" rows="4" maxlength="1000" placeholder="35.877416,128.627487"></textarea>
+        </label>
+        <label id="coordinateOverrideLabel" hidden>최종 좌표 문자열 수정 (선택)
+          <input id="coordinateOverride" maxlength="4096" placeholder="좌표 순서를 유지하며 쉼표, 세미콜론, |, : 구분자를 시험할 수 있습니다.">
+        </label>
+        <label id="addressLabel" hidden>도로명 또는 지번 주소 (경유지당 한 줄)
+          <textarea id="addressEntries" rows="4" maxlength="4096" placeholder="대구광역시 동구 동대구로 550"></textarea>
+        </label>
+        <p id="addressSeparator" hidden>주소 안의 쉼표가 경유지 구분용 쉼표와 충돌할 수 있습니다.</p>
+        <label id="rawLabel" hidden>Raw WAYPOINTS 문자열 <input id="rawWaypoints" maxlength="4096"></label>
+        <p id="experimentalNotice" hidden>실험 입력입니다. 차량의 형식 지원은 확인되지 않았습니다.</p>
+        <label id="sameStopsLabel" hidden><input id="sameStops" type="checkbox"> 형식이 달라도 이전 회차와 장소 및 방문 순서가 같습니다.</label>
         <button id="checkProxy" type="button">선택한 Proxy 지원 확인</button>
         <p id="proxyStatus" role="status"></p>
         <label>전송 전 내비 화면 (사용자 확인) <select id="baselineNavigation">
@@ -113,10 +137,11 @@
       <div class="fields">
         <label>Flowad Custom 시도 <select id="customAttempt"></select></label>
         <label>Tesla HTTP Reference 시도 <select id="referenceAttempt"></select></label>
+        <label id="pythonAttemptLabel" hidden>Maps2Tesla Python 시도 <select id="pythonAttempt"></select></label>
       </div>
       <div class="comparison-scroll" tabindex="0" role="region" aria-label="Proxy 전송 비교 표">
         <table>
-          <thead><tr><th scope="col">관찰 항목</th><th scope="col">Flowad Custom</th><th scope="col">Tesla HTTP Reference</th></tr></thead>
+          <thead><tr><th scope="col">관찰 항목</th><th scope="col">Flowad Custom</th><th scope="col">Tesla HTTP Reference</th><th id="pythonColumn" scope="col" hidden>Maps2Tesla Python</th></tr></thead>
           <tbody id="comparisonRows"></tbody>
         </table>
       </div>

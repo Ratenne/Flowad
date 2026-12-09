@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/teslamotors/vehicle-command/pkg/connector/inet"
 	"github.com/teslamotors/vehicle-command/pkg/protocol"
 	carserver "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/carserver"
+	"github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/signatures"
 	universal "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/universalmessage"
 	"github.com/teslamotors/vehicle-command/pkg/proxy"
 	"github.com/teslamotors/vehicle-command/pkg/vcpobserve"
@@ -164,6 +168,40 @@ func TestWaypointsPreSignSerialization(t *testing.T) {
 	if len(captured) != 2 || !bytes.Equal(captured[0], captured[1]) {
 		t.Fatal("pre-sign payload mismatch")
 	}
+	fixtureBytes, err := os.ReadFile("payload_fixture.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expected struct {
+		Sha256    string
+		Bytes     int
+		Waypoints string
+	}
+	if err = json.Unmarshal(fixtureBytes, &expected); err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256(captured[0])
+	if expected.Waypoints != sampleOrder || expected.Bytes != len(captured[0]) || expected.Sha256 != hex.EncodeToString(hash[:]) {
+		t.Fatal("Go and Python fixture payloads differ")
+	}
+	msg := &universal.RoutableMessage{
+		ToDestination: &universal.Destination{SubDestination: &universal.Destination_Domain{Domain: universal.Domain_DOMAIN_INFOTAINMENT}},
+		Flags:         vehicle.DefaultFlags,
+		Payload:       &universal.RoutableMessage_ProtobufMessageAsBytes{ProtobufMessageAsBytes: captured[0]},
+		SubSigData: &universal.RoutableMessage_SignatureData{SignatureData: &signatures.SignatureData{
+			SigType: &signatures.SignatureData_HMAC_PersonalizedData{HMAC_PersonalizedData: &signatures.HMAC_Personalized_Signature_Data{}},
+		}},
+	}
+	packet, err := proto.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trace.ActionRequest(packet)
+	if d := trace.data; d.RequestFlags == nil || *d.RequestFlags != 2 || !*d.EncryptResponseRequested ||
+		d.CommandPayloadSha256 != expected.Sha256 || *d.CommandFieldNumber != 90 || *d.TripPlanOptionsPresent || d.RequestAuthMethod != "HMAC" {
+		t.Fatalf("unexpected Go signing envelope diagnostics: %+v", d)
+	}
+
 	var decoded carserver.Action
 	if err = proto.Unmarshal(captured[0], &decoded); err != nil {
 		t.Fatal(err)

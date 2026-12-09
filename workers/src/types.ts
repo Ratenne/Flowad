@@ -12,6 +12,8 @@ export interface Env {
   TESLA_WAYPOINTS_PROXY_URL?: string;
   TESLA_WAYPOINTS_PROXY_ENABLED?: string;
   TESLA_WAYPOINTS_REFERENCE_ENABLED?: string;
+  TESLA_WAYPOINTS_FORMATS_ENABLED?: string;
+  TESLA_WAYPOINTS_PYTHON_ENABLED?: string;
   TESLA_WAYPOINTS_PROXY_AUTH_SECRET?: string;
   TESLA_MULTI_STOP_MODE?: string; // absent/off, dry-run, enabled (explicit consent still required)
   TESLA_MULTI_STOP_SEND_ENABLED?: string;
@@ -92,6 +94,8 @@ export interface WaypointsTrial {
   observation?:import('./tesla-waypoints-trial').TrialObservation;
   vcpDiagnostics?:import('./tesla-waypoints-proxy').VCPDiagnostics;
   implementation?:import('./tesla-waypoints-proxy').ProxyImplementation;
+  pythonProfile?:import('./tesla-waypoints-proxy').PythonProfile;
+  experiment?:import('./waypoints-formats').Experiment;
   comparison?:import('./tesla-waypoints-trial').Comparison;
   parkedEvidence?:'VEHICLE_REPORTED_P'|'USER_REPORTED';
 

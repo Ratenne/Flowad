@@ -400,3 +400,68 @@ it('blocks a reported non-P gear before sending either signed command',async()=>
  expect(await a.send()).toMatchObject({error:'VEHICLE_NOT_PARKED',attemptedCommands:0});
  expect(commandCalls(fn)).toHaveLength(0);
 });
+
+it('validates Go formats, preserves UTF-8 wire bytes, and rejects raw modes for Python and regular navigation',async()=>{
+ const a=await session({TESLA_WAYPOINTS_FORMATS_ENABLED:'true',TESLA_WAYPOINTS_PYTHON_ENABLED:'true',
+  TESLA_WAYPOINTS_REFERENCE_ENABLED:'true'});
+ const upstream=external((url,init)=>{
+  if(url.endsWith('/capabilities'))return proxyCapability(init,{build:url.includes('/reference/')?'flowad-vcp-reference-format-1':'flowad-vcp-custom-format-1'});
+  if(url.includes('/command/'))return accepted();
+  return online();
+ });
+ const examples=[
+  {input:{format:'RAW_COORDINATES',coordinates:[['+35.877416','128.627487'],['35.876314','128.597074']],
+   wireOverride:'+35.877416, 128.627487;35.876314,128.597074'},expected:'+35.877416, 128.627487;35.876314,128.597074'},
+  {input:{format:'RAW_ADDRESS',addresses:[' 대구광역시 동구 동대구로 550','대구광역시 중구, 국채보상로 670 "동문" ']},
+   expected:' 대구광역시 동구 동대구로 550,대구광역시 중구, 국채보상로 670 "동문" '},
+  {input:{format:'RAW_WAYPOINTS',waypoints:'  sample:좌표|문자열\\path  '},expected:'  sample:좌표|문자열\\path  '}
+ ];
+ for(const {input,expected} of examples){
+  const proxyImplementation=input.format==='RAW_ADDRESS'?'TESLA_HTTP_REFERENCE':'FLOWAD_CUSTOM';
+  const dry=await a.trial('dry-run',{experiment:input,proxyImplementation}) as {
+   planId:string;dryRun:{approval:string;body:unknown};attemptedCommands:number
+  };
+  expect(dry).toMatchObject({waypointsFormat:input.format,experimentalFormat:true,attemptedCommands:0,
+   dryRun:{body:{waypoints:expected}}});
+  const sent=await a.trial('send',{planId:dry.planId,approval:dry.dryRun.approval,proxyImplementation,parked:true,acceptRouteReplacement:true});
+  expect(sent).toMatchObject({apiStatus:'ACCEPTED',waypointsFormat:input.format});
+  expect(commandCalls(upstream).at(-1)?.[1]?.body).toBe(JSON.stringify({waypoints:expected}));
+  await a.trial('reset',{planId:dry.planId,reviewed:true});
+ }
+ expect(commandCalls(upstream)).toHaveLength(3);
+ expect(upstream.mock.calls.every(([url])=>!String(url).includes('places.googleapis.com'))).toBe(true);
+ expect(await a.trial('dry-run',{proxyImplementation:'TESLA_PYTHON_REFERENCE',experiment:examples[2].input}))
+  .toEqual({error:'PYTHON_PLACE_ID_ONLY'});
+ expect(await a.post('navigation/waypoints/dry-run',{experiment:examples[2].input}).then(r=>r.json()))
+  .toEqual({error:'REFERENCE_PROXY_DISABLED'});
+ expect(await a.trial('dry-run',{experiment:{...examples[0].input,coordinates:[['91','127'],['35','128']]}}))
+  .toEqual({error:'WAYPOINTS_COORDINATES_OUT_OF_RANGE'});
+ expect(await a.trial('dry-run',{experiment:{format:'RAW_WAYPOINTS',waypoints:'a\u0000b'}}))
+  .toEqual({error:'INVALID_REQUEST'});
+});
+
+it('binds verified Place IDs and Python protocol profile to the approval',async()=>{
+ const a=await session({TESLA_WAYPOINTS_PYTHON_ENABLED:'true'});
+ const upstream=external((url,init)=>{
+  if(url.includes('/python/')&&url.endsWith('/capabilities')){
+   const version=url.includes('/1.25.0/')?'1.25.0':'1.24.0';
+   return proxyCapability(init,{build:'flowad-python-1',sdkCommit:'tesla-fleet-api@'+version+'@'+
+    (version==='1.25.0'?'6.3.2':'6.3.0')+'@7.36.2'});
+  }
+  if(url.includes('/command/'))return accepted();
+  if(url.includes('/v1/places/'))return json(place(new URL(url).pathname.split('/').at(-1)!));
+  return online();
+ });
+ const proxyImplementation='TESLA_PYTHON_REFERENCE';
+ expect(await a.trial('dry-run',{placeIds:ids,proxyImplementation})).toMatchObject({status:'DRY_RUN_BLOCKED'});
+ for(const placeId of ids)await a.trial('verify',{placeId});
+ const dry=await a.trial('dry-run',{placeIds:ids,proxyImplementation,pythonProfile:'1.24.0'}) as {
+  planId:string;dryRun:{approval:string}
+ };
+ expect(dry).toMatchObject({sdkVersion:'1.24.0',protocolVersion:'6.3.0',protobufVersion:'7.36.2',attemptedCommands:0});
+ const send={planId:dry.planId,approval:dry.dryRun.approval,proxyImplementation,parked:true,acceptRouteReplacement:true};
+ expect(await a.trial('send',{...send,pythonProfile:'1.25.0'})).toEqual({error:'WAYPOINTS_TRIAL_APPROVAL_REQUIRED'});
+ expect(commandCalls(upstream)).toHaveLength(0);
+ expect(await a.trial('send',{...send,pythonProfile:'1.24.0'})).toMatchObject({apiStatus:'ACCEPTED'});
+ expect(String(commandCalls(upstream)[0][0])).toContain('/python/1.24.0/api/1/vehicles/');
+});

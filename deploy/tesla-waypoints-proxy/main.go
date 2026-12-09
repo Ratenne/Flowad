@@ -42,6 +42,7 @@ var (
 )
 
 type result struct {
+	UnobservedAction       bool             `json:"-"`
 	Error                  string           `json:"error,omitempty"`
 	FailureStage           string           `json:"failureStage,omitempty"`
 	TeslaHTTPStatus        int              `json:"teslaHttpStatus,omitempty"`
@@ -55,15 +56,17 @@ type commandResponse struct {
 type sender func(context.Context, string, string, string) result
 type referenceSender func(context.Context, string, string, []byte) result
 type service struct {
-	key       []byte
-	instance  string
-	keyStatus string
-	send      sender
-	reference referenceSender
-	activeVIN sync.Map
-	mu        sync.Mutex
-	nonces    map[string]time.Time
-	slots     chan struct{}
+	key          []byte
+	instance     string
+	keyStatus    string
+	send         sender
+	reference    referenceSender
+	experimental bool
+	python       map[string]sender
+	activeVIN    sync.Map
+	mu           sync.Mutex
+	nonces       map[string]time.Time
+	slots        chan struct{}
 }
 
 func digest(data []byte) string {
@@ -125,13 +128,46 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path, reference := strings.CutPrefix(r.URL.Path, "/reference")
-	selectedBuild := build
+	selectedBuild, identity := build, sdkCommit
+	format := "PLACE_ID"
+	var python sender
+	if strings.HasPrefix(path, "/python/") && !reference {
+		var profile string
+		profile, path, _ = strings.Cut(strings.TrimPrefix(path, "/python/"), "/")
+		path = "/" + path
+		python = s.python[profile]
+		if python == nil || strings.HasPrefix(path, "/trial/") {
+			s.write(w, 404, result{Error: "PROXY_COMMAND_UNSUPPORTED"})
+			return
+		}
+		selectedBuild, identity = "flowad-python-1", pythonIdentity(profile)
+	}
 	if reference {
 		if s.reference == nil {
 			s.write(w, 404, result{Error: "PROXY_COMMAND_UNSUPPORTED"})
 			return
 		}
 		selectedBuild = referenceBuild
+	}
+	if strings.HasPrefix(path, "/trial/") {
+		var variant string
+		variant, path, _ = strings.Cut(strings.TrimPrefix(path, "/trial/"), "/")
+		path = "/" + path
+		switch variant {
+		case "raw_coordinates", "raw_address", "raw_waypoints":
+			format = strings.ToUpper(variant)
+		default:
+			s.write(w, 404, result{Error: "PROXY_COMMAND_UNSUPPORTED"})
+			return
+		}
+		if !s.experimental {
+			s.write(w, 404, result{Error: "PROXY_COMMAND_UNSUPPORTED"})
+			return
+		}
+		selectedBuild = "flowad-vcp-custom-format-1"
+		if reference {
+			selectedBuild = "flowad-vcp-reference-format-1"
+		}
 	}
 	capability := r.Method == http.MethodGet && path == "/capabilities"
 	parts := commandPath.FindStringSubmatch(path)
@@ -158,17 +194,17 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if capability {
 		nonce := r.Header.Get("X-Flowad-Nonce")
-		proof := strings.Join([]string{"capability-v1", nonce, s.instance, selectedBuild, sdkCommit, command, s.keyStatus}, "\n")
-		s.write(w, 200, map[string]string{"protocol": "flowad-waypoints-v1", "instance": s.instance, "build": selectedBuild, "sdkCommit": sdkCommit,
+		proof := strings.Join([]string{"capability-v1", nonce, s.instance, selectedBuild, identity, command, s.keyStatus}, "\n")
+		s.write(w, 200, map[string]string{"protocol": "flowad-waypoints-v1", "instance": s.instance, "build": selectedBuild, "sdkCommit": identity,
 			"command": command, "keyStatus": s.keyStatus, "signature": base64.RawURLEncoding.EncodeToString(s.mac(proof))})
 		return
 	}
-	if s.send == nil && !reference {
+	if s.send == nil && !reference && python == nil {
 		s.write(w, 503, result{Error: s.keyStatus, FailureStage: "PROXY"})
 		return
 	}
 	bearer := r.Header.Get("Authorization")
-	wire, err := parseWaypoints(body)
+	wire, err := parseWaypointsFormat(body, format)
 	if err != nil || !strings.HasPrefix(bearer, "Bearer ") || len(bearer) <= 7 || len(bearer) > 8192 {
 		s.write(w, 400, result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"})
 		return
@@ -187,13 +223,28 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.activeVIN.Delete(parts[1])
-	if reference {
-		s.write(w, 200, s.reference(ctx, parts[1], bearer, body))
+	var reply result
+	switch {
+	case reference:
+		reply = s.reference(ctx, parts[1], bearer, body)
+	case python != nil:
+		reply = python(ctx, parts[1], bearer, wire)
+	default:
+		reply = s.send(ctx, parts[1], bearer, wire)
+	}
+	if reply.UnobservedAction {
+		s.write(w, 502, map[string]string{"error": "COMMAND_RESULT_UNKNOWN", "failureStage": "TESLA_COMMAND"})
 		return
 	}
-	s.write(w, 200, s.send(ctx, parts[1], bearer, wire))
+	if reply.VCPDiagnostics != nil {
+		reply.VCPDiagnostics.WaypointsFormat = format
+	}
+	s.write(w, 200, reply)
 }
 func parseWaypoints(body []byte) (string, error) {
+	return parseWaypointsFormat(body, "PLACE_ID")
+}
+func parseWaypointsFormat(body []byte, format string) (string, error) {
 	var input struct {
 		Waypoints string `json:"waypoints"`
 	}
@@ -201,6 +252,9 @@ func parseWaypoints(body []byte) (string, error) {
 	d.DisallowUnknownFields()
 	if d.Decode(&input) != nil || d.Decode(&struct{}{}) != io.EOF {
 		return "", errors.New("invalid JSON")
+	}
+	if format != "PLACE_ID" {
+		return validateExperimental(input.Waypoints, format)
 	}
 	ids := strings.Split(input.Waypoints, ",")
 	if len(ids) < 1 || len(ids) > 16 {
@@ -264,6 +318,10 @@ func main() {
 	s := &service{key: secret, instance: base64.RawURLEncoding.EncodeToString(randBytes()), keyStatus: status, nonces: make(map[string]time.Time), slots: make(chan struct{}, 2)}
 	if key != nil {
 		s.send = newVCPSender(key)
+		s.experimental = os.Getenv("TESLA_WAYPOINTS_FORMATS_ENABLED") == "true"
+		if os.Getenv("TESLA_WAYPOINTS_PYTHON_ENABLED") == "true" {
+			s.python = loadPythonProfiles(os.Getenv("TESLA_VCP_KEY_FILE"))
+		}
 		if os.Getenv("TESLA_WAYPOINTS_REFERENCE_ENABLED") == "true" {
 			s.reference, err = newReferenceSender(key)
 			if err != nil {

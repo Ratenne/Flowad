@@ -26,7 +26,7 @@ export function acceptTokens(s: Session, raw: unknown): TokenResponse {
 export function hasScope(t: TokenResponse, scope: string){return t.scope===undefined||t.scope.split(/\s+/).includes(scope);}
 export class TeslaClient {
   constructor(private env: Env, private lease: Lease) {}
-  async token(fields: Record<string,string>) {return this.request(TOKEN,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(fields).toString()});}
+  async token(fields: Record<string,string>) {return this.request(TOKEN,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(fields).toString()},false,undefined,fields.grant_type==='refresh_token');}
   async access() {
     const s=this.lease.data;
     if(!s.tokens)throw new Failure('NOT_CONNECTED');
@@ -40,24 +40,40 @@ export class TeslaClient {
         delete s.tokens;s.vehicles={};delete s.vehicleNames;delete s.selected;
         await this.lease.save();throw new Failure('REAUTH_REQUIRED');
       }
+      if(previous.refreshRetryAt&&previous.refreshRetryAt>now())
+        throw new Failure('SERVICE_UNAVAILABLE',503,previous.refreshRetryAt-now());
       s.tokens={...previous,refreshAttemptAt:attemptedAt};await this.lease.save();
-      try {
-        const t=acceptTokens(s,await this.token({grant_type:'refresh_token',client_id:this.env.TESLA_CLIENT_ID??'',refresh_token:refresh}));
-        if(t.scope!==undefined){
-          s.locationGranted=hasScope(t,'vehicle_location');
-          s.commands=hasScope(t,'vehicle_cmds');
+      const invalidate=async()=>{
+        s.vehicles={};delete s.vehicleNames;delete s.selected;delete s.tokens;
+        await this.lease.save();throw new Failure('REAUTH_REQUIRED');
+      };
+      let result:TokenResponse|undefined;
+      for(let attempt=0;attempt<3;attempt++){
+        try {
+          result=acceptTokens(s,await this.token({grant_type:'refresh_token',client_id:this.env.TESLA_CLIENT_ID??'',refresh_token:refresh}));
+          break;
+        } catch(error) {
+          if(error instanceof Failure&&error.code==='REAUTH_REQUIRED')await invalidate();
+          const failure=error instanceof Failure?error:new Failure('SERVICE_UNAVAILABLE',503);
+          const rateLimited=failure.code==='TOKEN_RATE_LIMITED';
+          const delay=rateLimited?(failure.retryAfterSeconds??60)*1000:250*2**attempt+Math.floor(Math.random()*100);
+          const retryable=rateLimited||['SERVICE_UNAVAILABLE','TOKEN_RESPONSE_INVALID','RESPONSE_TOO_LARGE'].includes(failure.code);
+          // Persist cooldown even if a later request arrives on a different isolate.
+          const retryAt=rateLimited?now()+Math.ceil(delay/1000):undefined;
+          s.tokens={...previous,refreshAttemptAt:attemptedAt,refreshRetryAt:retryAt};
+          await this.lease.save();
+          if(!retryable||attempt===2||(rateLimited&&delay>2000))
+            throw new Failure('SERVICE_UNAVAILABLE',503,rateLimited?Math.ceil(delay/1000):undefined);
+          await new Promise(resolve=>setTimeout(resolve,delay));
         }
-        await this.lease.save();
-      } catch(error) {
-        if(error instanceof Failure&&error.code==='REAUTH_REQUIRED'){
-          s.vehicles={};delete s.vehicleNames;delete s.selected;delete s.tokens;
-          await this.lease.save();throw error;
-        }
-        // Keep encrypted credentials on transient or uncertain outcomes, never
-        // expose an expired access token, and retry only on a later request.
-        s.tokens={...previous,refreshAttemptAt:attemptedAt};
-        await this.lease.save();throw new Failure('SERVICE_UNAVAILABLE',503);
       }
+      if(!result)throw new Failure('SERVICE_UNAVAILABLE',503);
+      if(result.scope!==undefined){
+        s.locationGranted=hasScope(result,'vehicle_location');
+        s.commands=hasScope(result,'vehicle_cmds');
+      }
+      // Persist the rotated token before returning it; never retry a failed D1 write here.
+      await this.lease.save();
     }
     return s.tokens!.access;
   }
@@ -91,9 +107,9 @@ export class TeslaClient {
     if(!this.lease.data.commands)throw new Failure('COMMAND_PERMISSION_REQUIRED');
     return this.request(base+path,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify(body)},true,observe);
   }
-  private async request(url: string, init: RequestInit, command=false, observe?:(data:CommandDiagnostics)=>void): Promise<unknown> {
+  private async request(url: string, init: RequestInit, command=false, observe?:(data:CommandDiagnostics)=>void, refreshExchange=false): Promise<unknown> {
     try {
-      const r=await httpJson(url,init,10000),status=r.status,path=new URL(url).pathname;
+      const r=await httpJson(url,init,refreshExchange?5000:10000),status=r.status,path=new URL(url).pathname;
       if(observe)observe(commandDiagnostics(status,r.data));
       if(this.env.SAFE_UPSTREAM_DIAGNOSTICS==='true'){
         // Status-only audit. Never log URL (VIN), query, body, code or tokens.
@@ -112,6 +128,7 @@ export class TeslaClient {
       if(status===412)throw new Failure(path.endsWith('/vehicle_data_cached')?'NO_DATA':'PRECONDITION_FAILED');
       if(status===402)throw new Failure('PAYMENT_REQUIRED');
       if(status===421)throw new Failure('INCORRECT_REGION');
+      if(refreshExchange&&status===429)throw new Failure('TOKEN_RATE_LIMITED',429,r.retryAfterSeconds??60);
       if(status===408||status===429||status>=500)throw new Failure(command?'COMMAND_RESULT_UNKNOWN':'SERVICE_UNAVAILABLE');
       if(status<200||status>=300)throw new Failure('REQUEST_FAILED');
       if(r.data===null)throw new Failure(command?'COMMAND_RESULT_UNKNOWN':'SERVICE_UNAVAILABLE');

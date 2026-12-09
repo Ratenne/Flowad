@@ -145,7 +145,7 @@ tesla.get('/callback',async c=>{
   s.commands=t.scope===undefined?!!s.requestedCommands:hasScope(t,'vehicle_cmds');
   s.locationGranted=t.scope===undefined?!!s.requestedLocation:hasScope(t,'vehicle_location');
   if(s.work)s.work.ready=true;
-  delete s.requestedCommands;delete s.requestedLocation;s.vehicles={};delete s.vehicleNames;delete s.selected;delete s.plan;delete s.activeDestination;s.csrf=nonce();
+  delete s.requestedCommands;delete s.requestedLocation;s.vehicles={};delete s.vehicleNames;delete s.selected;delete s.plan;delete s.waypointsAttempts;delete s.activeDestination;s.csrf=nonce();
   const target=s.returnTo??'';delete s.returnTo;
   // Rotate browser identifier after authentication. New and old records are never
   // both authorized in a completed response; failures invalidate the old session.

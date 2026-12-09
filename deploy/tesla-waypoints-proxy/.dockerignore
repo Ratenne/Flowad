@@ -5,3 +5,7 @@
 !main.go
 !vcp.go
 !TESLA-SDK-LICENSE
+!diagnostics.go
+!reference.go
+!sdk-observer.patch
+!with-sdk.sh

@@ -22,6 +22,15 @@
 
 기존 Google Places, D1, OSRM과 Tesla 구성을 재사용합니다. 시험 Text Search Pro와 Place Details Pro는 호출 종류별 일 10건·월 300건으로 제한합니다. 각 SKU의 공개 무료 한도는 월 5,000건이며 과금 계정의 합산 사용량이 적용됩니다. Dry Run은 Tesla를 호출하지 않습니다. 실전송은 Tesla 온라인 확인과 WAYPOINTS 명령을 각각 최대 한 건 사용합니다. [Google 가격표](https://developers.google.com/maps/billing-and-pricing/pricing) · [Tesla 사용 및 과금](https://developer.tesla.com/docs/fleet-api/billing-and-limits)
 
+### 같은 조건에서 두 프록시 비교
+
+1. 비교를 활성화한 독립 시험 화면에서 차량을 P에 두고, 활성 내비 상태와 펌웨어 버전을 기록합니다. **Flowad Custom Proxy**를 선택하고 서명 지원과 SDK 커밋을 확인합니다.
+2. Dry Run 결과의 장소 ID와 순서를 확인한 뒤 한 번 전송합니다. 실차 P 조회를 선택하면 필요한 경우 Fleet 실시간 조회를 한 번 시도합니다. API에서 P를 확인하지 못하면 사용자 확인으로 표시하며, 다른 기어가 반환되면 전송을 차단합니다.
+3. 차량 화면의 경유지 개수와 순서, 안내 자동 시작 여부, 추가 조작 횟수를 기록합니다. 결과를 검토한 뒤 **테스트 초기화**를 누르면 같은 그룹의 장소와 비교 조건을 유지합니다.
+4. 차량을 첫 회차와 같은 내비 상태로 되돌립니다. **Tesla HTTP Proxy Reference** 선택을 확인하고 새 Dry Run과 전송 승인을 각각 진행합니다. 비교 표의 각 열에서 시도를 선택하거나 **비교 JSON 복사**로 결과를 보관할 수 있습니다. 세션에는 차량별로 조회할 수 있는 최근 시도를 최대 12개 보관합니다. 승인 토큰과 차량 식별자, 입력한 자유형 메모는 비교 결과에 포함하지 않습니다.
+
+Proxy 구현과 진단 값의 의미는 [프록시 비교 운영 문서](deploy/tesla-waypoints-proxy/README.md#vcp-응답-진단-및-원본-proxy-비교)를 참고하세요.
+
 ## GPS 단계별 실차 검증 기록
 
 아래는 보존한 이전 동작입니다. 화면과 서버 테스트 진입점을 비활성화했습니다. 기존 GPS 시험에서 첫 목적지의 길 안내 시작과 후속 장소의 경유지 추가에 각기 사용자 조작이 필요했습니다. 숫자 order가 최종 경유지 배치에 미치는 영향은 미확인입니다.

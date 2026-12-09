@@ -22,3 +22,7 @@ pre { background: #101b14; border-radius: 8px; padding: 12px; }
 #places li { margin: 12px 0; overflow-wrap: anywhere; }
 #places p, #searchResults p { margin: 5px 0; }
 #status, #apiResult { min-height: 1.55em; }
+.comparison-scroll { overflow: auto; }
+#comparisonResults table { width: 100%; min-width: 560px; border-collapse: collapse; table-layout: fixed; }
+#comparisonResults th, #comparisonResults td { padding: 8px 10px; border-bottom: 1px solid #60745d; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+#comparisonResults thead th { background: #263b2a; }

@@ -96,7 +96,8 @@ it('previews one ordered command with zero Tesla calls, requires approval, then 
  const observation={scenario:'ADDRESS',behaviors:['START_REQUIRED','ROUTE_REPLACED'],observedCount:3,
   observedOrder:'C, B, A',startActions:1,addActions:0,totalActions:1,softwareVersion:'test',memo:'메모'};
  expect(await a.trial('report',{planId:a.p.planId,observation})).toMatchObject({apiStatus:'ACCEPTED',vehicleConfirmation:'USER_REPORTED',observation,pending:false});
- expect(await a.trial('reset',{planId:a.p.planId,reviewed:false})).toEqual({plan:null});
+ expect(await a.trial('reset',{planId:a.p.planId,reviewed:false})).toMatchObject({plan:null,
+  attempts:[{attemptId:a.p.planId,apiStatus:'ACCEPTED'}]});
  expect(commandCalls(fn)).toHaveLength(1);
 });
 
@@ -321,5 +322,81 @@ it('uses the same WAYPOINTS approval flow on the regular surface with the trial 
 it('cannot use a trial plan ID or approval from the regular surface',async()=>{
  const fn=setupUpstream(),a=await prepared();
  expect(await(await a.post('navigation/waypoints/send',a.approval)).json()).toEqual({error:'PLAN_EXPIRED'});
+ expect(commandCalls(fn)).toHaveLength(0);
+});
+
+it('binds each comparison approval to one implementation and retains both sanitized attempts',async()=>{
+ const custom='FLOWAD_CUSTOM',reference='TESLA_HTTP_REFERENCE';
+ const baseline={navigation:'NO_ACTIVE_ROUTE',firmware:'2026.44.1'};
+ const vcp=(implementation:string)=>({
+  proxyImplementation:implementation,sdkCommit:'281b3a70caaef258e2f7dfe0136a2a192b8cb017',
+  sessionEstablished:true,sessionDomains:['DOMAIN_INFOTAINMENT'],sessionRequestDomains:['DOMAIN_INFOTAINMENT'],authMethod:'HMAC',
+  sessionRequestCount:1,signedActionRequestCount:1,teslaHttpStatus:200,responseReceived:true,responseDomain:'DOMAIN_INFOTAINMENT',
+  responseCorrelationMatched:true,responsePayloadBytes:2,decodedPayloadBytes:2,responseAuthenticated:true,responseEncrypted:true,
+  responseDecoded:true,routableMessageStatusPresent:false,routableMessageFaultCode:null,actionStatusPresent:true,
+  operationStatusFieldPresent:false,operationStatus:'OPERATIONSTATUS_OK',operationStatusCode:0,resultReason:'REDACTED',
+  unknownFieldCount:0,unknownFieldNumbers:[],unknownFieldBytes:0,sdkReturnedError:false,
+  successDecision:'ACTION_STATUS_DEFAULT_OK',vehicleExecutionConfirmed:false,raw:'sensitive-fixture'
+ });
+ const upstream=external((url,init)=>{
+  if(url===proxyOrigin+'/capabilities')return proxyCapability(init,{build:'flowad-vcp-2'});
+  if(url===proxyOrigin+'/reference/capabilities')return proxyCapability(init,{build:'flowad-vcp-reference-1'});
+  if(url.includes('/command/'))return json({signedCommandAttempted:true,teslaHttpStatus:200,response:{result:true},
+   vcpDiagnostics:vcp(url.includes('/reference/')?reference:custom)});
+  if(url.includes('/v1/places/'))return json(place(new URL(url).pathname.split('/').at(-1)!));
+  if(url.includes('/vehicles/'))return json({response:{state:'online',drive_state:{shift_state:'P'}}});
+  throw Error('unexpected upstream');
+ });
+ const a=await session({TESLA_WAYPOINTS_REFERENCE_ENABLED:'true'});
+ for(const placeId of ids)await a.trial('verify',{placeId});
+ const dry=(proxyImplementation:string,comparisonId?:string,placeIds=ids)=>
+  a.trial('dry-run',{proxyImplementation,placeIds,comparisonId,baseline}) as Promise<{
+   planId:string;comparisonId:string;dryRun:{approval:string;body:unknown}
+  }>;
+ const send=(p:Awaited<ReturnType<typeof dry>>,proxyImplementation:string)=>
+  a.trial('send',{planId:p.planId,approval:p.dryRun.approval,proxyImplementation,parked:true,acceptRouteReplacement:true});
+ const rejected=await dry(custom);
+ expect(await send(rejected,reference)).toEqual({error:'WAYPOINTS_TRIAL_APPROVAL_REQUIRED'});
+ expect(await a.trial('capability',{proxyImplementation:reference})).toMatchObject({proxyBuild:'flowad-vcp-reference-1'});
+ expect(await send(rejected,custom)).toEqual({error:'WAYPOINTS_TRIAL_APPROVAL_REQUIRED'});
+ expect(commandCalls(upstream)).toHaveLength(0);
+ const first=await dry(custom);
+ const result=await send(first,custom);
+ expect(result).toMatchObject({apiStatus:'ACCEPTED',parking:'VEHICLE_REPORTED_P',vcpDiagnostics:vcpWithoutRaw(vcp(custom)),
+  vehicleNavigationStatus:'VEHICLE_NAVIGATION_NOT_CONFIRMED'});
+ expect(JSON.stringify(result)).not.toContain('sensitive-fixture');
+ expect(await a.trial('reset',{planId:first.planId,reviewed:false})).toEqual({error:'WAYPOINTS_TRIAL_REVIEW_REQUIRED'});
+ await a.trial('reset',{planId:first.planId,reviewed:true});
+ expect(await dry(reference,first.comparisonId,[...ids].reverse())).toEqual({error:'WAYPOINTS_COMPARISON_MISMATCH'});
+ const second=await dry(reference,first.comparisonId);
+ expect(second.dryRun.body).toEqual(first.dryRun.body);
+ expect(await send(second,reference)).toMatchObject({apiStatus:'ACCEPTED',vcpDiagnostics:{proxyImplementation:reference}});
+ const commands=commandCalls(upstream);
+ expect(commands.map(([url])=>new URL(String(url)).pathname)).toEqual([expect.stringMatching(/^\/api/),expect.stringMatching(/^\/reference\/api/)]);
+ expect(commands[0][1]?.body).toBe(commands[1][1]?.body);
+ const history=await a.trial('status') as {attempts:unknown[]};
+ expect(history).toMatchObject({attempts:[
+  {attemptId:second.planId,comparisonId:first.comparisonId,proxyImplementation:reference},
+  {attemptId:first.planId,comparisonId:first.comparisonId,proxyImplementation:custom}
+ ]});
+ expect(JSON.stringify(history.attempts)).not.toMatch(/approval|sensitive-fixture|Bearer|mock_place_id/);
+ expect(await a.post('navigation/waypoints/dry-run',{proxyImplementation:reference,placeIds:ids}).then(r=>r.json()))
+  .toEqual({error:'REFERENCE_PROXY_DISABLED'});
+});
+function vcpWithoutRaw<T extends {raw:string}>(record:T){
+ const safe:Partial<T>={...record};
+ delete safe.raw;
+ return safe;
+}
+
+it('blocks a reported non-P gear before sending either signed command',async()=>{
+ setupUpstream();
+ const a=await prepared();
+ const fn=external((url,init)=>{
+  if(url===proxyOrigin+'/capabilities')return proxyCapability(init);
+  if(url.includes('/command/'))throw Error('must not send');
+  return json({response:{state:'online',drive_state:{shift_state:'D'}}});
+ });
+ expect(await a.send()).toMatchObject({error:'VEHICLE_NOT_PARKED',attemptedCommands:0});
  expect(commandCalls(fn)).toHaveLength(0);
 });

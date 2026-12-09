@@ -1,0 +1,178 @@
+diff --git a/internal/dispatcher/dispatcher.go b/internal/dispatcher/dispatcher.go
+index fabf5a3..de35ac6 100644
+--- a/internal/dispatcher/dispatcher.go
++++ b/internal/dispatcher/dispatcher.go
+@@ -7,0 +8 @@ import (
++	"github.com/teslamotors/vehicle-command/pkg/vcpobserve"
+@@ -158 +159 @@ func (d *Dispatcher) StartSessions(ctx context.Context, domains []universal.Doma
+-func (d *Dispatcher) createHandler(key *receiverKey, id []byte) *receiver {
++func (d *Dispatcher) createHandler(key *receiverKey, id []byte, observer vcpobserve.Observer) *receiver {
+@@ -169,0 +171 @@ func (d *Dispatcher) createHandler(key *receiverKey, id []byte) *receiver {
++		observer:      observer,
+@@ -302 +304,7 @@ func (d *Dispatcher) process(message *universal.RoutableMessage) {
+-	if err := d.decrypt(message, handler); err == protocol.ErrReplayedResponse {
++	payloadSize := len(message.GetProtobufMessageAsBytes())
++	encrypted := message.GetSignatureData().GetAES_GCM_ResponseData() != nil
++	err := d.decrypt(message, handler)
++	if handler.observer != nil {
++		handler.observer.ActionResponse(message, payloadSize, encrypted, err)
++	}
++	if err == protocol.ErrReplayedResponse {
+@@ -433 +441,7 @@ func (d *Dispatcher) Send(ctx context.Context, message *universal.RoutableMessag
+-	resp := d.createHandler(&key, authentication.RequestID(message))
++	action := auth != connector.AuthMethodNone && message.GetSessionInfoRequest() == nil
++	ctx = vcpobserve.ForRequest(ctx, action, key.domain)
++	var observer vcpobserve.Observer
++	if action {
++		observer = vcpobserve.From(ctx)
++	}
++	resp := d.createHandler(&key, authentication.RequestID(message), observer)
+diff --git a/internal/dispatcher/receiver.go b/internal/dispatcher/receiver.go
+index f3a94e3..c34b15d 100644
+--- a/internal/dispatcher/receiver.go
++++ b/internal/dispatcher/receiver.go
+@@ -4,0 +5 @@ import (
++	"github.com/teslamotors/vehicle-command/pkg/vcpobserve"
+@@ -37,0 +39 @@ type receiver struct {
++	observer      vcpobserve.Observer
+diff --git a/pkg/connector/inet/inet.go b/pkg/connector/inet/inet.go
+index 6372965..6caa4df 100644
+--- a/pkg/connector/inet/inet.go
++++ b/pkg/connector/inet/inet.go
+@@ -8,0 +9 @@ import (
++	"github.com/teslamotors/vehicle-command/pkg/vcpobserve"
+@@ -103,0 +105,10 @@ func SendFleetAPICommand(ctx context.Context, client *http.Client, userAgent, au
++	observer := vcpobserve.From(ctx)
++	action, domain := vcpobserve.Request(ctx)
++	if observer != nil {
++		if err := observer.BeforeFleetRequest(request.URL, action, domain); err != nil {
++			return nil, err
++		}
++		isolated := *client
++		isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
++		client = &isolated
++	}
+@@ -104,0 +116,3 @@ func SendFleetAPICommand(ctx context.Context, client *http.Client, userAgent, au
++	if observer != nil && result != nil {
++		observer.FleetStatus(action, result.StatusCode)
++	}
+@@ -265 +279,7 @@ func (c *Connection) Send(ctx context.Context, buffer []byte) error {
+-	if err := json.Unmarshal(body, &rsp); err != nil {
++	err = json.Unmarshal(body, &rsp)
++	if observer := vcpobserve.From(ctx); observer != nil {
++		if action, _ := vcpobserve.Request(ctx); action {
++			observer.FleetEnvelope(len(rsp.Payload), err)
++		}
++	}
++	if err != nil {
+diff --git a/pkg/proxy/proxy.go b/pkg/proxy/proxy.go
+index d74fcfd..7f0d0a8 100644
+--- a/pkg/proxy/proxy.go
++++ b/pkg/proxy/proxy.go
+@@ -8,0 +9 @@ import (
++	"github.com/teslamotors/vehicle-command/pkg/vcpobserve"
+@@ -176,0 +178,4 @@ func (p *Proxy) forwardRequest(acct *account.Account, w http.ResponseWriter, req
++	if vcpobserve.From(req.Context()) != nil {
++		writeJSONError(w, http.StatusUnprocessableEntity, protocol.ErrProtocolNotSupported)
++		return
++	}
+@@ -400 +405,5 @@ func (p *Proxy) handleVehicleCommand(acct *account.Account, w http.ResponseWrite
+-	ctx, cancel := context.WithTimeout(context.Background(), p.Timeout)
++	parent := context.Background()
++	if vcpobserve.From(req.Context()) != nil {
++		parent = req.Context()
++	}
++	ctx, cancel := context.WithTimeout(parent, p.Timeout)
+@@ -415,0 +425 @@ func (p *Proxy) handleVehicleCommand(acct *account.Account, w http.ResponseWrite
++	observer := vcpobserve.From(ctx)
+@@ -416,0 +427,3 @@ func (p *Proxy) handleVehicleCommand(acct *account.Account, w http.ResponseWrite
++		if observer != nil {
++			observer.SessionResult(err)
++		}
+@@ -422 +435,5 @@ func (p *Proxy) handleVehicleCommand(acct *account.Account, w http.ResponseWrite
+-	if err := car.StartSession(ctx, nil); errors.Is(err, protocol.ErrProtocolNotSupported) {
++	err = car.StartSession(ctx, nil)
++	if observer != nil {
++		observer.SessionResult(err)
++	}
++	if errors.Is(err, protocol.ErrProtocolNotSupported) {
+@@ -434 +451,5 @@ func (p *Proxy) handleVehicleCommand(acct *account.Account, w http.ResponseWrite
+-	if err = commandToExecuteFunc(car); err == ErrCommandUseRESTAPI {
++	err = commandToExecuteFunc(car)
++	if observer != nil {
++		observer.SDKResult(err)
++	}
++	if err == ErrCommandUseRESTAPI {
+diff --git a/pkg/vehicle/infotainment.go b/pkg/vehicle/infotainment.go
+index 99cbf75..76f3e3f 100644
+--- a/pkg/vehicle/infotainment.go
++++ b/pkg/vehicle/infotainment.go
+@@ -9,0 +10 @@ import (
++	"github.com/teslamotors/vehicle-command/pkg/vcpobserve"
+@@ -26,0 +28,3 @@ func (v *Vehicle) getCarServerResponse(ctx context.Context, action *carserver.Ac
++	if observer := vcpobserve.From(ctx); observer != nil {
++		observer.ActionPayload(encodedPayload)
++	}
+@@ -33 +37,5 @@ func (v *Vehicle) getCarServerResponse(ctx context.Context, action *carserver.Ac
+-	if err := proto.Unmarshal(responsePayload, &response); err != nil {
++	err = proto.Unmarshal(responsePayload, &response)
++	if observer := vcpobserve.From(ctx); observer != nil {
++		observer.CarServerResponse(responsePayload, &response, err)
++	}
++	if err != nil {
+diff --git a/pkg/vcpobserve/observe.go b/pkg/vcpobserve/observe.go
+new file mode 100644
+index 0000000..75438fe
+--- /dev/null
++++ b/pkg/vcpobserve/observe.go
+@@ -0,0 +1,50 @@
++// Package vcpobserve supplies request-scoped hooks for Flowad's signed WAYPOINTS trial.
++package vcpobserve
++
++import (
++	"context"
++	"net/url"
++
++	carserver "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/carserver"
++	universal "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/universalmessage"
++)
++
++type Observer interface {
++	BeforeFleetRequest(*url.URL, bool, universal.Domain) error
++	FleetStatus(bool, int)
++	FleetEnvelope(int, error)
++	ActionResponse(*universal.RoutableMessage, int, bool, error)
++	ActionPayload([]byte)
++	CarServerResponse([]byte, *carserver.Response, error)
++	SessionResult(error)
++	SDKResult(error)
++}
++
++type observerKey struct{}
++type requestKey struct{}
++
++type request struct {
++	action bool
++	domain universal.Domain
++}
++
++func WithObserver(ctx context.Context, observer Observer) context.Context {
++	return context.WithValue(ctx, observerKey{}, observer)
++}
++
++func From(ctx context.Context) Observer {
++	observer, _ := ctx.Value(observerKey{}).(Observer)
++	return observer
++}
++
++func ForRequest(ctx context.Context, action bool, domain universal.Domain) context.Context {
++	if From(ctx) == nil {
++		return ctx
++	}
++	return context.WithValue(ctx, requestKey{}, request{action, domain})
++}
++
++func Request(ctx context.Context) (action bool, domain universal.Domain) {
++	value, _ := ctx.Value(requestKey{}).(request)
++	return value.action, value.domain
++}

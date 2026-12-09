@@ -1,19 +1,26 @@
-import {probeWaypointsProxy,proxyConfigurationIssue,signedWaypointsTransport,waypointsProxyState} from './tesla-waypoints-proxy';
+import {probeWaypointsProxy,proxyConfigurationIssue,signedWaypointsTransport,waypointsProxyState,proxyImplementationSchema,type ProxyImplementation} from './tesla-waypoints-proxy';
 import type {Context,Hono} from 'hono';
 import {z} from 'zod';
 import {lookupTrialPlace,placeId,searchTrialPlaces} from './google-places';
 import {checkTrialRoads,preserveRoadFailure} from './waypoints-road-access';
 import type {Lease} from './repository';
-import {configured,TeslaClient} from './tesla-client';
+import {AUDIENCE,configured,TeslaClient} from './tesla-client';
 import {commandAcceptance,maxNavigationStops,waypointNavigationCommand} from './tesla-navigation';
 import type {Bindings,Env,Plan,Session,TrialPlaceEvidence,WaypointsTrial} from './types';
 import {bytes,Failure,hash,now} from './utils';
 
 export const waypointsActions=['status','search','verify','road-check','dry-run','send','report','reset'];
 const command='navigation_waypoints_request';
+const baselineSchema=z.object({
+ navigation:z.enum(['NO_ACTIVE_ROUTE','ACTIVE_ROUTE','UNKNOWN']),
+ firmware:z.string().trim().regex(/^(?:[0-9]{4}(?:\.[0-9]{1,4}){1,4})?$/)
+});
+export type Comparison={id:string;inputHash:string;baseline:z.infer<typeof baselineSchema>;locationGranted:boolean};
+const implementationOf=(trial:WaypointsTrial):ProxyImplementation=>trial.implementation??'FLOWAD_CUSTOM';
 const planInput=z.object({planId:z.uuid()});
 const placeIds=z.array(placeId).min(2).max(maxNavigationStops)
  .refine(ids=>new Set(ids).size===ids.length);
+const driveState=z.object({shift_state:z.string().nullable().optional()});
 const actions=z.number().int().min(0).max(200);
 const observation=z.object({
  scenario:z.enum(['TWO_NO_ROUTE','THREE_NO_ROUTE','ACTIVE_ROUTE','REVERSED_ORDER','ADDRESS','OTHER']),
@@ -21,6 +28,7 @@ const observation=z.object({
   'PLACE_ONLY','ROUTE_REPLACED','STOPS_ADDED','NO_CHANGE','OTHER_ERROR'])).min(1).max(10),
  observedCount:z.number().int().min(0).max(50).nullable(),
  observedOrder:z.string().trim().max(2000),
+ orderMatch:z.enum(['MATCHED','DIFFERENT','UNKNOWN']).optional(),
  startActions:actions,addActions:actions,totalActions:actions,
  softwareVersion:z.string().trim().max(80),memo:z.string().trim().max(3000)
 }).strict().refine(o=>o.totalActions>=o.startActions+o.addActions);
@@ -75,22 +83,26 @@ function view(p:TrialPlan,s:Session,env:Env){
  const trial=p.waypointsTrial,places=freshPlaces(s);
  const selectedPlaces=trial.placeIds.map(id=>places.find(place=>place.id===id));
  const currentVerifiedCount=selectedPlaces.filter(Boolean).length;
- const proxy=trial.proxyState??{proxySupport:proxyConfigurationIssue(env)??'PROXY_VERSION_UNVERIFIED'};
+ const proxy=trial.proxyState??{proxySupport:proxyConfigurationIssue(env,implementationOf(trial))??'PROXY_VERSION_UNVERIFIED'};
  const blockers=[
   ...(!liveEnabled(env)?['MULTI_STOP_SEND_DISABLED']:[]),
   ...(p.expires<=now()?['PLAN_EXPIRED']:[]),
   ...(p.status!=='NOT_SENT'||trial.observation?['DUPLICATE_OR_UNCONFIRMED_COMMAND']:[]),
   ...(currentVerifiedCount!==trial.placeIds.length?['GOOGLE_PLACE_IDS_REQUIRED']:[]),
   ...(!trial.dryRunApproval||!trial.placeEvidenceHash?['DRY_RUN_REQUIRED']:[]),
-  ...(proxy.proxySupport==='SUPPORTED'?[]:[proxy.proxySupport])
+  ...(proxy.proxySupport==='SUPPORTED'?[]:[proxy.proxySupport]),
+  ...(implementationOf(trial)==='TESLA_HTTP_REFERENCE'&&env.TESLA_WAYPOINTS_REFERENCE_ENABLED!=='true'?['REFERENCE_PROXY_DISABLED']:[])
  ];
  const wire=waypointNavigationCommand(trial.placeIds);
- return {planId:p.id,mode:p.mode,strategy:'WAYPOINTS',command,vehicleName:trial.vehicleName,
+ return {planId:p.id,mode:p.mode,proxyImplementation:implementationOf(trial),
+  comparisonId:trial.comparison?.id,baseline:trial.comparison?.baseline,parking:trial.parkedEvidence,
+  vcpDiagnostics:trial.vcpDiagnostics??null,
+  ...(p.mode==='WAYPOINTS_TRIAL'&&(p.attempted||p.status!=='NOT_SENT')?{attempt:attemptSummary(p)}:{}),strategy:'WAYPOINTS',command,vehicleName:trial.vehicleName,
   stopCount:trial.placeIds.length,commandCount:1,schemaValidated:true,wireRequests:[wire],fulfillsSingleRequestGoal:true,
   roadResults:selectedPlaces.flatMap(place=>place?[placeView(place)]:[]),
   requestedOrder:trial.placeIds,placeCount:trial.placeIds.length,verifiedCount:trial.placeIds.length,currentVerifiedCount,
   dryRun:trial.dryRunApproval?{status:'DRY_RUN_VALIDATED',schemaValidated:true,plannedCommandCount:1,
-   ...wire,approval:trial.dryRunApproval}:null,
+   ...wire,...(p.status==='NOT_SENT'&&!trial.observation?{approval:trial.dryRunApproval}:{})}:null,
   expiresAt:p.expires,canSend:blockers.length===0,blockers,pending:p.pending,apiStatus:apiStatus(p),
   attemptedCommands:p.attempted,acceptedCommands:p.status==='API_ACCEPTED'?1:0,diagnostics:trial.diagnostics,error:p.error,
   commandStatus:p.status==='API_ACCEPTED'?'COMMAND_API_ACCEPTED':p.attempted?(p.pending?'COMMAND_RESULT_UNKNOWN':'COMMAND_REJECTED'):'COMMAND_NOT_SENT',
@@ -98,6 +110,23 @@ function view(p:TrialPlan,s:Session,env:Env){
   failureStage:trial.diagnostics?.failureStage??(p.error?(p.attempted?'TESLA_COMMAND':'VEHICLE_PREFLIGHT'):undefined),
   vehicleConfirmation:trial.observation?'USER_REPORTED':'VEHICLE_NOT_CONFIRMED',observation:trial.observation,
   transport:signedWaypointsTransport,...proxy,vehicleSupport:'NOT_VERIFIED'};
+}
+function attemptSummary(p:TrialPlan){
+ const t=p.waypointsTrial,o=t.observation;
+ return {attemptId:p.id,comparisonId:t.comparison?.id,proxyImplementation:implementationOf(t),
+  sdkCommit:t.proxyState?.sdkCommit,proxyBuild:t.proxyState?.proxyBuild,
+  fleetRegion:new URL(AUDIENCE).hostname,baseline:t.comparison?.baseline,
+  expectedCount:t.placeIds.length,parking:t.parkedEvidence,apiStatus:apiStatus(p),error:p.error,
+  diagnostics:t.diagnostics,vcpDiagnostics:t.vcpDiagnostics??null,
+  observation:o?{source:o.source,recordedAt:o.recordedAt,behaviors:o.behaviors,observedCount:o.observedCount,
+   orderMatch:o.orderMatch,totalActions:o.totalActions,
+   softwareVersion:baselineSchema.shape.firmware.safeParse(o.softwareVersion).data}:null};
+}
+export type ArchivedAttempt={vehicle:string;placeIds:string[];comparison?:Comparison;summary:ReturnType<typeof attemptSummary>};
+function storeAttempt(s:Session,p:TrialPlan){
+ if(p.mode!=='WAYPOINTS_TRIAL'||(!p.attempted&&p.status==='NOT_SENT'))return;
+ s.waypointsAttempts=[{vehicle:p.vehicle,placeIds:p.waypointsTrial.placeIds,comparison:p.waypointsTrial.comparison,summary:attemptSummary(p)},
+  ...(s.waypointsAttempts??[]).filter(a=>a.summary.attemptId!==p.id)].slice(0,12);
 }
 function audit(p:TrialPlan,s:Session,env:Env){
  if(env.SAFE_UPSTREAM_DIAGNOSTICS!=='true')return;
@@ -128,10 +157,20 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   if(p?.mode!==mode||!p.waypointsTrial||p.id!==id||p.vehicle!==vehicle)throw new Failure('PLAN_EXPIRED');
   return p as TrialPlan;
  }
- operation('status',{},async(c,{data:s},vehicle)=>({
-  vehicleName:label(s,vehicle),savedPlaces:freshPlaces(s).map(placeView),liveEnabled:liveEnabled(c.env),
-  plan:s.plan?.mode===mode&&s.plan.vehicle===vehicle?view(s.plan as TrialPlan,s,c.env):null
- }));
+ if(trial)operation('capability',{proxyImplementation:proxyImplementationSchema},async(c,{data:s},vehicle,input)=>{
+  const p=s.plan;
+  if(p?.mode===mode&&p.vehicle===vehicle&&p.status==='NOT_SENT'&&p.waypointsTrial&&
+   implementationOf(p.waypointsTrial)!==input.proxyImplementation)delete p.waypointsTrial.dryRunApproval;
+  return waypointsProxyState(c.env,input.proxyImplementation);
+ });
+ operation('status',{},async(c,{data:s},vehicle)=>{
+  const history=trial?(s.waypointsAttempts??[]).filter(a=>a.vehicle===vehicle):[];
+  const previous=history.find(a=>a.comparison);
+  return {vehicleName:label(s,vehicle),savedPlaces:freshPlaces(s).map(placeView),liveEnabled:liveEnabled(c.env),
+   plan:s.plan?.mode===mode&&s.plan.vehicle===vehicle?view(s.plan as TrialPlan,s,c.env):null,
+   ...(trial?{referenceEnabled:c.env.TESLA_WAYPOINTS_REFERENCE_ENABLED==='true',attempts:history.map(a=>a.summary),
+    resume:previous?.comparison?{comparisonId:previous.comparison.id,baseline:previous.comparison.baseline,requestedOrder:previous.placeIds}:null}:{})};
+ });
  operation('search',{query:z.string().trim().min(2).max(150)},async(c,{data:s},_vehicle,{query})=>{
   const places=await searchTrialPlaces(query,c.env);
   for(const place of places)if(!freshPlaces(s).some(previous=>previous.id===place.id))savePlace(s,place);
@@ -159,7 +198,11 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   await assessRoads(c.env,s,verified);
   return {roadResults:verified.map(placeView)};
  });
- operation('dry-run',{placeIds},async(c,{data:s},vehicle,input)=>{
+ operation('dry-run',{placeIds,proxyImplementation:proxyImplementationSchema.optional(),
+  comparisonId:z.uuid().optional(),baseline:baselineSchema.optional()},async(c,{data:s},vehicle,input)=>{
+  const implementation=trial?input.proxyImplementation??'FLOWAD_CUSTOM':'FLOWAD_CUSTOM';
+  if(!trial&&(input.proxyImplementation==='TESLA_HTTP_REFERENCE'||input.comparisonId))throw new Failure('REFERENCE_PROXY_DISABLED',403);
+  if(implementation==='TESLA_HTTP_REFERENCE'&&c.env.TESLA_WAYPOINTS_REFERENCE_ENABLED!=='true')throw new Failure('REFERENCE_PROXY_DISABLED',403);
   if(s.plan?.pending)throw new Failure('DUPLICATE_OR_UNCONFIRMED_COMMAND',409);
   if(s.plan?.mode===mode&&(s.plan.status!=='NOT_SENT'||s.plan.waypointsTrial?.observation))throw new Failure('WAYPOINTS_TRIAL_RESET_REQUIRED',409);
   const places=freshPlaces(s),matches=input.placeIds.map(id=>places.find(place=>place.id===id));
@@ -180,15 +223,20 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
    return result;
   }
   const wire=waypointNavigationCommand(input.placeIds),evidence=await placeEvidenceHash(matches);
-  const proxyState=await waypointsProxyState(c.env);
+  const baseline=input.baseline??{navigation:'UNKNOWN',firmware:''};
+  const inputHash=await hash(JSON.stringify([vehicle,wire,evidence,baseline,!!s.locationGranted]));
+  const previous=input.comparisonId?(s.waypointsAttempts??[]).find(a=>a.vehicle===vehicle&&a.comparison?.id===input.comparisonId)?.comparison:undefined;
+  if(input.comparisonId&&(!previous||previous.inputHash!==inputHash))throw new Failure('WAYPOINTS_COMPARISON_MISMATCH',409);
+  const comparison=trial&&(input.baseline||input.proxyImplementation)?previous??{id:crypto.randomUUID(),inputHash,baseline,locationGranted:!!s.locationGranted}:undefined;
+  const proxyState=await waypointsProxyState(c.env,implementation);
   const p:TrialPlan={id,mode,vehicle,expires:Math.min(now()+300,...matches.map(p=>p!.expires)),
    stops:[],attempted:0,status:'NOT_SENT',vehicleStatus:'VEHICLE_NOT_CONFIRMED',pending:false,
-   waypointsTrial:{placeIds:input.placeIds,vehicleName:label(s,vehicle),placeEvidenceHash:evidence,proxyState,dryRunApproval:await hash(JSON.stringify([id,vehicle,wire,evidence]))}};
+   waypointsTrial:{placeIds:input.placeIds,vehicleName:label(s,vehicle),placeEvidenceHash:evidence,proxyState,implementation,comparison,dryRunApproval:await hash(JSON.stringify([id,vehicle,wire,evidence,implementation,comparison?.id]))}};
   s.plan=p;
   audit(p,s,c.env);
   return view(p,s,c.env);
  });
- operation('send',{...planInput.shape,approval:z.string().min(1).max(100),parked:z.literal(true),acceptRouteReplacement:z.literal(true)},async(c,l,vehicle,input)=>{
+ operation('send',{...planInput.shape,approval:z.string().min(1).max(100),parked:z.literal(true),acceptRouteReplacement:z.literal(true),checkParked:z.boolean().optional(),proxyImplementation:proxyImplementationSchema.optional()},async(c,l,vehicle,input)=>{
   const s=l.data,p=find(s,input.planId,vehicle),t=p.waypointsTrial;
   if(!liveEnabled(c.env))throw new Failure('MULTI_STOP_SEND_DISABLED',403);
   if(p.expires<=now())throw new Failure('PLAN_EXPIRED');
@@ -196,24 +244,39 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   const places=freshPlaces(s),matches=t.placeIds.map(id=>places.find(place=>place.id===id));
   if(matches.some(place=>!place))throw new Failure('GOOGLE_PLACE_IDS_REQUIRED');
   if(!t.placeEvidenceHash||t.placeEvidenceHash!==await placeEvidenceHash(matches))throw new Failure('DRY_RUN_REQUIRED',409);
+  const implementation=implementationOf(t);
+  if((input.proxyImplementation??'FLOWAD_CUSTOM')!==implementation)throw new Failure('WAYPOINTS_TRIAL_APPROVAL_REQUIRED',403);
   if(t.dryRunApproval!==input.approval)throw new Failure('WAYPOINTS_TRIAL_APPROVAL_REQUIRED',403);
   if(t.proxyState?.proxySupport!=='SUPPORTED')throw new Failure(t.proxyState?.proxySupport??'DRY_RUN_REQUIRED');
-  const proxy=await probeWaypointsProxy(c.env);
-  t.proxyState={proxySupport:proxy.proxySupport,proxyBuild:proxy.proxyBuild};
+  const proxy=await probeWaypointsProxy(c.env,implementation);
+  if(t.proxyState.sdkCommit&&t.proxyState.sdkCommit!==proxy.sdkCommit)throw new Failure('DRY_RUN_REQUIRED',409);
+  t.proxyState={proxySupport:proxy.proxySupport,proxyBuild:proxy.proxyBuild,sdkCommit:proxy.sdkCommit};
   const wire=waypointNavigationCommand(t.placeIds);
   const client=new TeslaClient(c.env,l),path='/api/1/vehicles/'+encodeURIComponent(s.vehicles[vehicle]);
   const diagnostics:NonNullable<WaypointsTrial['diagnostics']>={httpStatus:null,result:null,reason:null,elapsedMs:null};
   t.diagnostics=diagnostics;
   try{
-   const state=z.object({response:z.object({state:z.string()})}).safeParse(await client.get(path));
+   const state=z.object({response:z.object({state:z.string(),drive_state:driveState.nullish()})}).safeParse(await client.get(path));
    if(!state.success)throw new Failure('INVALID_RESPONSE');
    if(state.data.response.state!=='online')throw new Failure('OFFLINE_OR_ASLEEP');
+   if(trial){
+    let gear=state.data.response.drive_state?.shift_state;
+    if(!gear&&input.checkParked){
+     const live=await client.get(path+'/vehicle_data?endpoints=drive_state').catch(()=>null);
+     const driving=z.object({response:z.object({drive_state:driveState})}).safeParse(live);
+     gear=driving.data?.response.drive_state.shift_state;
+    }
+    if(gear&&gear!=='P')throw new Failure('VEHICLE_NOT_PARKED',409);
+    t.parkedEvidence=gear==='P'?'VEHICLE_REPORTED_P':'USER_REPORTED';
+   }
    const result=await client.waypointsCommand(path,wire.body,proxy,diagnostics,async()=>{
     if(p.expires<=now())throw new Failure('PLAN_EXPIRED');
     if(s.selected!==vehicle||!Object.hasOwn(s.vehicles,vehicle))throw new Failure('NO_VEHICLE_SELECTED');
+    if(t.comparison&&t.comparison.locationGranted!==!!s.locationGranted)throw new Failure('WAYPOINTS_COMPARISON_MISMATCH',409);
     p.status='SENDING';p.attempted=1;p.pending=true;p.error='COMMAND_RESULT_UNKNOWN';
+    storeAttempt(s,p);
     await l.save();
-   });
+   },data=>{t.vcpDiagnostics=data;});
    const acceptance=commandAcceptance(result);
    if(acceptance==='UNKNOWN')throw new Failure('COMMAND_RESULT_UNKNOWN');
    if(acceptance==='REJECTED')throw new Failure('COMMAND_REJECTED');
@@ -222,6 +285,7 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
    p.status='API_FAILED';p.error=e instanceof Failure?e.code:'COMMAND_RESULT_UNKNOWN';
    p.pending=p.attempted===1&&['COMMAND_TIMEOUT','COMMAND_RESULT_UNKNOWN','SESSION_BUSY'].includes(p.error)&&diagnostics.signedCommandAttempted!==false;
   }finally{
+   storeAttempt(s,p);
    audit(p,s,c.env);
   }
   return view(p,s,c.env);
@@ -230,13 +294,15 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   const p=find(s,input.planId,vehicle);
   p.waypointsTrial.observation={...input.observation,source:'USER_REPORTED',recordedAt:new Date().toISOString()};
   p.pending=false;
+  storeAttempt(s,p);
   audit(p,s,c.env);
   return view(p,s,c.env);
  });
  operation('reset',{...planInput.shape,reviewed:z.boolean()},async(_c,{data:s},vehicle,input)=>{
   const p=find(s,input.planId,vehicle);
-  if(p.pending&&!input.reviewed)throw new Failure('WAYPOINTS_TRIAL_REVIEW_REQUIRED',409);
+  if((p.pending||(trial&&p.attempted>0&&p.waypointsTrial.comparison&&!p.waypointsTrial.observation))&&!input.reviewed)throw new Failure('WAYPOINTS_TRIAL_REVIEW_REQUIRED',409);
+  storeAttempt(s,p);
   delete s.plan;
-  return {plan:null};
+  return {plan:null,...(trial?{attempts:(s.waypointsAttempts??[]).filter(a=>a.vehicle===vehicle).map(a=>a.summary)}:{})};
  });
 }

@@ -73,3 +73,36 @@ curl --fail http://127.0.0.1:18080/readyz
 3. Dry Run 결과에 WAYPOINTS 한 건, 서명 프록시 지원 확인, 명령 시도 0건이 표시되면 동의 후 한 번 전송한다.
 4. Tesla API 수락과 별도로 차량 화면의 장소 개수, 순서, 마지막 목적지, 경로 등록 및 길 안내 시작 여부를 기록한다. 결과가 불명확하면 차량 화면부터 확인한다.
 5. 세 장소 이상, 기존 활성 경로, 직접 선택, 전체 Place ID가 확인된 추천 코스와 복귀지를 순서대로 확인한다. 별도 케이스에서 기존 단일 GPS 목적지 전송을 확인한다.
+
+## VCP 응답 진단 및 원본 Proxy 비교
+
+두 구현은 동일한 PR #443 커밋을 사용한다. [고정 SDK 소스](https://github.com/teslamotors/vehicle-command/tree/281b3a70caaef258e2f7dfe0136a2a192b8cb017) · [Smart Routes 애드온 빌드](https://github.com/Briochorama/tesla-smart-routes-addon/blob/main/tesla-proxy/Dockerfile)
+
+| 비교 항목 | Flowad Custom | Tesla HTTP Reference |
+|---|---|---|
+| 요청 진입 | 기존 /capabilities 및 WAYPOINTS POST | 동일 HMAC 게이트의 /reference 아래 두 경로 |
+| 요청 파싱 및 명령 | Flowad가 검사한 waypoints 문자열, SDK NavigateToWaypoints | 검사한 동일 JSON 바이트를 원본 SDK pkg/proxy에 전달, SDK NavigateToWaypointsWithOptions |
+| Connector 및 리전 | fleetConnector, 고정 NA 호스트 | SDK inet.Connection, 토큰 audience와 지역 코드에서 주소 결정. 비교는 Flowad와 같은 호스트에서만 허용 |
+| 세션 | INFOTAINMENT, 요청마다 연결 | VEHICLE_SECURITY 및 INFOTAINMENT, 동일 SDK LRU 캐시. 비교 서비스는 메모리 내 최대 128대 |
+| 서명 | SDK HMAC, 암호화 응답 요청 | 동일 SDK HMAC, 암호화 응답 요청 |
+| 시간 제한 | 프록시 22초, Fleet HTTP 호출당 9초 | SDK HTTP 핸들러 기본 10초, 프록시 공통 상한 22초 |
+| 재시도 | 세션 재시도 허용, 서명 Action은 최대 1회 | SDK의 세션 재시도 유지, 관찰 훅의 서명 Action 상한 1회. REST fallback 및 리다이렉트 차단 |
+
+Reference는 Smart Routes 애드온이 실행하는 tesla-http-proxy와 같은 SDK HTTP 핸들러를 기존 Render 서비스의 프로세스 안에서 호출한다. 범용 핸들러에는 공개 리스너가 없고 프로세스 내부 연결에는 네트워크가 필요 없다. 기존 공개 HTTPS, 개인키, Virtual Key와 HMAC을 재사용한다. SDK의 원본 JSON 응답은 서버 내부에서 소비하며, 프록시는 정규화한 결과만 반환한다.
+
+### 관찰 지점
+
+- SDK의 Dispatcher가 SessionInfo 요청과 서명된 Infotainment Action을 분류한다. Fleet HTTP 호출 직전 각 횟수를 기록한다. Action 횟수는 클라이언트가 호출을 시작한 횟수이며 Tesla 서버 수신이나 실행을 증명하지 않는다. TLS 또는 네트워크 오류에서 HTTP 상태는 미확인이다. 세션 요청을 먼저 성공한 경우에도 Action HTTP 상태를 별도로 기록한다.
+- SDK가 등록된 수신기와 Domain, UUID, 라우팅 주소를 대조한 뒤 기존 복호화와 재생 검사 결과를 관찰한다. 최초 전달 가능한 응답 뒤의 중복 패킷은 기존 진단을 덮어쓰지 않는다. 인증되지 않은 평문을 SDK가 받아들인 경우 인증 값은 false다. 매칭 가능한 응답을 관찰하지 못하면 상관관계 여부는 null이다.
+- CarServer 역직렬화 훅은 SDK가 전달한 평문만 계측한다. ActionStatus 메시지의 존재와 enum 0이 실제 wire에 포함됐는지를 따로 보고한다. 현 SDK는 enum ERROR만 오류로 반환하며 메시지 누락과 알 수 없는 enum에서도 성공을 반환할 수 있다. 기존 API 수락 의미를 유지한다.
+- Unknown Fields는 CarServer 응답과 알려진 하위 메시지에서 wire field 발생 횟수와 바이트를 계산한다. 번호는 중복을 제거해 최대 128개 반환한다. 원문 ResultReason은 REDACTED로 표시한다. VCP 응답을 얻지 못해도 HTTP와 SDK의 구분 가능한 상태를 반환한다. 이 응답으로 실제 등록, 안내 시작 또는 사용자 조작을 확인할 수 없다.
+
+### 검증 및 배포 순서
+
+1. 로컬 테스트는 프록시 디렉터리에서 `sh with-sdk.sh test -race ./...`와 `sh with-sdk.sh vet ./...`로 실행한다. 고정 모듈의 해시를 검증한 뒤 임시 디렉터리에서 SDK 패치를 적용한다. Fixture는 동일한 장소 순서의 pre-sign CarServer 바이트 일치, VehicleAction field 90과 옵션 생략을 검증한다.
+2. Cloudflare에서 기존 바인딩을 보존해 새 Worker를 먼저 활성화하고 비교 플래그는 끈다. 새 Worker는 Custom v1과 v2를 모두 인식한다. 기존 Worker는 Custom v2를 승인하지 않으므로 Render를 먼저 교체하면 일반 WAYPOINTS 전송도 막힌다.
+3. 기존 Render 서비스의 Docker 이미지를 수동 배포한다. 기존 키 및 인증 설정을 사용하고 `TESLA_WAYPOINTS_REFERENCE_ENABLED=true`로 설정한다. health/readiness에서 200, 두 capability의 인증되지 않은 호출에서 403, 범용 제어 API에서 404를 확인한다. 인증된 두 capability의 SDK 커밋 일치 여부는 시험 화면에서 확인한다.
+4. Cloudflare에서도 같은 플래그를 켠다. 시험 화면에서 두 Dry Run이 명령 시도 0회인지 확인한다. 일반 화면에서는 Custom 경로를 사용한다.
+5. 장애 시 두 호스트에서 Reference 플래그를 끈다. 코드 롤백이 필요하면 Render의 이전 정상 배포를 먼저 되돌리고 Cloudflare에서 이전 활성 버전을 복원한다. 공개 URL 및 키를 유지한다.
+
+Render Free의 0.1 CPU, 512 MB, 월 750시간과 빌드·전송량 한도는 그대로 적용된다. 새 서비스, 추가 인스턴스, 주기적 keep-alive가 필요 없다. Tesla API 사용료 및 계정 청구 한도는 호스팅 한도와 별도다. [Render 사양](https://render.com/docs/compute-plans) · [Render 무료 한도](https://render.com/docs/free) · [Tesla 사용료](https://developer.tesla.com/docs/fleet-api/billing-and-limits)

@@ -34,6 +34,7 @@ const fetch=async(url,init)=>{
  const action=url.split('/').at(-1),body=JSON.parse(init.body);calls.push({action,body,csrf:init.headers['X-CSRF-Token'],path:url});
  const result=()=>{
   if(action==='status')return {savedPlaces:places,vehicleName:'시험 차량',plan:null,liveEnabled:true};
+  if(action==='capability')return {proxySupport:'SUPPORTED',proxyBuild:'flowad-vcp-reference-1'};
   if(action==='search')return {places};
   if(action==='verify')return {place:places.find(p=>p.id===body.placeId)};
   if(action==='road-check')return {roadResults:places.map(p=>({...p,access:undefined,roadAccess:'ROAD_ACCESS_UNAVAILABLE',roadAccessStatus:'NOT_VERIFIED'}))};
@@ -139,3 +140,30 @@ assert.equal(calls.at(-1).path,'./api/tesla/navigation/waypoints/send');
 assert.equal(calls.at(-1).body.accessCode,undefined);
 assert.equal(calls.at(-1).body.parked,true);
 console.log('PASS: regular production composer uses WAYPOINTS and retains approval without a tester access code.');
+
+const comparisonFixture={savedPlaces:places,vehicleName:'시험 차량',referenceEnabled:true,
+ plan:{...serverPlan,proxyImplementation:'FLOWAD_CUSTOM',comparisonId:'same-conditions'},
+ attempts:[
+  {attemptId:'custom',comparisonId:'same-conditions',proxyImplementation:'FLOWAD_CUSTOM',proxyBuild:'flowad-vcp-2',
+   apiStatus:'ACCEPTED',vcpDiagnostics:{successDecision:'ACTION_STATUS_DEFAULT_OK'}},
+  {attemptId:'reference',comparisonId:'same-conditions',proxyImplementation:'TESLA_HTTP_REFERENCE',proxyBuild:'flowad-vcp-reference-1',
+   apiStatus:'RESULT_UNKNOWN',vcpDiagnostics:{successDecision:'RESPONSE_AUTH_FAILED'}}
+ ]};
+Object.assign(context,{comparisonFixture});
+vm.runInContext('readTrial(comparisonFixture); render()',context);
+assert.equal(nodes.comparisonSetup.hidden,false);
+assert.equal(nodes.comparisonResults.hidden,false);
+const decision=nodes.comparisonRows.children.find(row=>row.children[0].textContent==='성공 판정 근거');
+assert.deepEqual(decision.children.map(cell=>cell.textContent),['성공 판정 근거','ACTION_STATUS_DEFAULT_OK','RESPONSE_AUTH_FAILED']);
+nodes.consent.checked=true;nodes.consent.onchange();
+assert.equal(nodes.send.disabled,false);
+nodes.proxyImplementation.value='TESLA_HTTP_REFERENCE';
+nodes.proxyImplementation.onchange();await settle();
+assert.equal(nodes.send.disabled,true);
+assert.equal(calls.at(-1).action,'capability');
+assert.equal(calls.at(-1).body.proxyImplementation,'TESLA_HTTP_REFERENCE');
+await nodes.copyComparison.onclick();
+assert.equal(JSON.parse(copied.at(-1)).length,2);
+assert.doesNotMatch(copied.at(-1),/test-approval|test-code/);
+assert.equal(normalNodes.comparisonSetup.hidden,true);
+console.log('PASS: proxy selection invalidates the preview, both attempts render side by side, and export omits the approval.');

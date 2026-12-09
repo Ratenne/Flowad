@@ -28,10 +28,11 @@ import (
 )
 
 const (
-	build      = "flowad-vcp-1"
-	sdkCommit  = "281b3a70caaef258e2f7dfe0136a2a192b8cb017"
-	command    = "navigation_waypoints_request"
-	authWindow = 45 * time.Second
+	build          = "flowad-vcp-2"
+	referenceBuild = "flowad-vcp-reference-1"
+	sdkCommit      = "281b3a70caaef258e2f7dfe0136a2a192b8cb017"
+	command        = "navigation_waypoints_request"
+	authWindow     = 45 * time.Second
 )
 
 var (
@@ -45,17 +46,21 @@ type result struct {
 	FailureStage           string           `json:"failureStage,omitempty"`
 	TeslaHTTPStatus        int              `json:"teslaHttpStatus,omitempty"`
 	SignedCommandAttempted bool             `json:"signedCommandAttempted"`
+	VCPDiagnostics         *vcpDiagnostics  `json:"vcpDiagnostics,omitempty"`
 	Response               *commandResponse `json:"response,omitempty"`
 }
 type commandResponse struct {
 	Result bool `json:"result"`
 }
 type sender func(context.Context, string, string, string) result
+type referenceSender func(context.Context, string, string, []byte) result
 type service struct {
 	key       []byte
 	instance  string
 	keyStatus string
 	send      sender
+	reference referenceSender
+	activeVIN sync.Map
 	mu        sync.Mutex
 	nonces    map[string]time.Time
 	slots     chan struct{}
@@ -119,8 +124,17 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.write(w, 200, map[string]bool{"ok": true})
 		return
 	}
-	capability := r.Method == http.MethodGet && r.URL.Path == "/capabilities"
-	parts := commandPath.FindStringSubmatch(r.URL.Path)
+	path, reference := strings.CutPrefix(r.URL.Path, "/reference")
+	selectedBuild := build
+	if reference {
+		if s.reference == nil {
+			s.write(w, 404, result{Error: "PROXY_COMMAND_UNSUPPORTED"})
+			return
+		}
+		selectedBuild = referenceBuild
+	}
+	capability := r.Method == http.MethodGet && path == "/capabilities"
+	parts := commandPath.FindStringSubmatch(path)
 	if !capability && (r.Method != http.MethodPost || parts == nil) {
 		s.write(w, 404, result{Error: "PROXY_COMMAND_UNSUPPORTED"})
 		return
@@ -144,12 +158,12 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if capability {
 		nonce := r.Header.Get("X-Flowad-Nonce")
-		proof := strings.Join([]string{"capability-v1", nonce, s.instance, build, sdkCommit, command, s.keyStatus}, "\n")
-		s.write(w, 200, map[string]string{"protocol": "flowad-waypoints-v1", "instance": s.instance, "build": build, "sdkCommit": sdkCommit,
+		proof := strings.Join([]string{"capability-v1", nonce, s.instance, selectedBuild, sdkCommit, command, s.keyStatus}, "\n")
+		s.write(w, 200, map[string]string{"protocol": "flowad-waypoints-v1", "instance": s.instance, "build": selectedBuild, "sdkCommit": sdkCommit,
 			"command": command, "keyStatus": s.keyStatus, "signature": base64.RawURLEncoding.EncodeToString(s.mac(proof))})
 		return
 	}
-	if s.send == nil {
+	if s.send == nil && !reference {
 		s.write(w, 503, result{Error: s.keyStatus, FailureStage: "PROXY"})
 		return
 	}
@@ -168,6 +182,15 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
 	defer cancel()
+	if _, exists := s.activeVIN.LoadOrStore(parts[1], struct{}{}); exists {
+		s.write(w, 429, result{Error: "PROXY_RATE_LIMIT", FailureStage: "PROXY"})
+		return
+	}
+	defer s.activeVIN.Delete(parts[1])
+	if reference {
+		s.write(w, 200, s.reference(ctx, parts[1], bearer, body))
+		return
+	}
 	s.write(w, 200, s.send(ctx, parts[1], bearer, wire))
 }
 func parseWaypoints(body []byte) (string, error) {
@@ -241,6 +264,12 @@ func main() {
 	s := &service{key: secret, instance: base64.RawURLEncoding.EncodeToString(randBytes()), keyStatus: status, nonces: make(map[string]time.Time), slots: make(chan struct{}, 2)}
 	if key != nil {
 		s.send = newVCPSender(key)
+		if os.Getenv("TESLA_WAYPOINTS_REFERENCE_ENABLED") == "true" {
+			s.reference, err = newReferenceSender(key)
+			if err != nil {
+				log.Print("reference handler initialization failed")
+			}
+		}
 	}
 	server := &http.Server{Addr: ":" + port, Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second,
 		WriteTimeout: 27 * time.Second, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0)}

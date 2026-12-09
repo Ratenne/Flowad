@@ -11,6 +11,7 @@ export interface Env {
   TESLA_COMMAND_PROXY_URL?: string;
   TESLA_WAYPOINTS_PROXY_URL?: string;
   TESLA_WAYPOINTS_PROXY_ENABLED?: string;
+  TESLA_WAYPOINTS_REFERENCE_ENABLED?: string;
   TESLA_WAYPOINTS_PROXY_AUTH_SECRET?: string;
   TESLA_MULTI_STOP_MODE?: string; // absent/off, dry-run, enabled (explicit consent still required)
   TESLA_MULTI_STOP_SEND_ENABLED?: string;
@@ -87,8 +88,13 @@ export interface WaypointsCommandDiagnostics {
 export interface WaypointsTrial {
   placeIds:string[]; vehicleName:string; dryRunApproval?:string; placeEvidenceHash?:string;
   diagnostics?:WaypointsCommandDiagnostics;
-  proxyState?:{proxySupport:string;proxyBuild?:string};
+  proxyState?:import('./tesla-waypoints-proxy').ProxyState;
   observation?:import('./tesla-waypoints-trial').TrialObservation;
+  vcpDiagnostics?:import('./tesla-waypoints-proxy').VCPDiagnostics;
+  implementation?:import('./tesla-waypoints-proxy').ProxyImplementation;
+  comparison?:import('./tesla-waypoints-trial').Comparison;
+  parkedEvidence?:'VEHICLE_REPORTED_P'|'USER_REPORTED';
+
 }
 export interface Plan {
   mode?: 'MULTI_STOP'|'GPS_TRIAL'|'WAYPOINTS_TRIAL'|'WAYPOINTS';
@@ -121,4 +127,5 @@ export interface Session {
   vehicles: Record<string, string>; vehicleNames?:Record<string,string>; selected?: string; lastVehicle?: string; plan?: Plan;
   activeDestination?: ActiveDestinationObservation;
   trialPlaces?:TrialPlaceEvidence[];
+  waypointsAttempts?:import('./tesla-waypoints-trial').ArchivedAttempt[];
 }

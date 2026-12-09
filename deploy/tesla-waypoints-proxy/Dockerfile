@@ -5,8 +5,8 @@ ARG TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
-COPY main.go vcp.go ./
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o /out/flowad-vcp .
+COPY main.go vcp.go diagnostics.go reference.go with-sdk.sh sdk-observer.patch ./
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH sh with-sdk.sh build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/flowad-vcp .
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/flowad-vcp /flowad-vcp

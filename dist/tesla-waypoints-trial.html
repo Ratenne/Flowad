@@ -51,10 +51,27 @@
     </section>
     <section>
       <h2>요청 미리보기</h2>
+      <fieldset id="comparisonSetup" hidden>
+        <legend>비교 테스트 조건</legend>
+        <label>Proxy 구현 <select id="proxyImplementation">
+          <option value="FLOWAD_CUSTOM">Flowad Custom Proxy</option>
+          <option value="TESLA_HTTP_REFERENCE">Tesla HTTP Proxy Reference</option>
+        </select></label>
+        <button id="checkProxy" type="button">선택한 Proxy 지원 확인</button>
+        <p id="proxyStatus" role="status"></p>
+        <label>전송 전 내비 화면 (사용자 확인) <select id="baselineNavigation">
+          <option value="UNKNOWN">미확인</option>
+          <option value="NO_ACTIVE_ROUTE">활성 경로 없음</option>
+          <option value="ACTIVE_ROUTE">같은 활성 경로로 시작</option>
+        </select></label>
+        <label>차량 펌웨어 (사용자 확인) <input id="baselineFirmware" placeholder="예: 2026.44.1" maxlength="25"></label>
+        <button id="newComparison" type="button" hidden>새 비교 그룹</button>
+      </fieldset>
       <button id="dry" type="button">Dry Run</button>
       <p id="summary">장소를 검증한 뒤 Dry Run을 실행하세요.</p>
       <pre id="wire" hidden></pre>
       <label id="consentLabel" hidden><input id="consent" type="checkbox"> 차량이 정차 중이며 위 차량과 JSON을 확인했습니다. 기존 경로가 변경될 수 있음에 동의합니다.</label>
+      <label id="checkParkedLabel" hidden><input id="checkParked" type="checkbox"> 차량 API에서 P 기어 확인도 요청합니다. 실시간 조회 1회가 Tesla 사용량에 포함될 수 있습니다.</label>
       <button id="send" type="button" disabled>실제 차량으로 WAYPOINTS 전송</button>
       <p id="apiResult" role="status"></p>
     </section>
@@ -73,6 +90,11 @@
         <div class="fields">
           <label>차량에서 확인한 장소 개수 <input name="observedCount" type="number" min="0" max="50"></label>
           <label>차량에서 확인한 방문 순서 <input name="observedOrder" maxlength="2000" placeholder="예: 장소 A → 장소 B"></label>
+          <label id="orderMatchLabel" hidden>요청한 방문 순서와 비교 <select name="orderMatch">
+            <option value="UNKNOWN">미확인</option>
+            <option value="MATCHED">일치</option>
+            <option value="DIFFERENT">불일치</option>
+          </select></label>
           <label>길 안내 시작 버튼 조작 횟수 <input name="startActions" type="number" min="0" max="200" value="0" required></label>
           <label>경유지 추가 버튼 조작 횟수 <input name="addActions" type="number" min="0" max="200" value="0" required></label>
           <label>전체 조작 횟수 <input name="totalActions" type="number" min="0" max="200" value="0" required></label>
@@ -84,6 +106,22 @@
       <button id="copy" type="button">테스트 결과 JSON 복사</button>
       <label id="outputLabel" hidden>결과 JSON <textarea id="output" readonly rows="8"></textarea></label>
       <label id="reviewLabel" hidden><input id="review" type="checkbox"> 차량 화면에서 전송 결과를 확인했습니다.</label>
+    </section>
+    <section id="comparisonResults" hidden>
+      <h2>Proxy 전송 비교</h2>
+      <label>비교 그룹 <select id="resultGroup"></select></label>
+      <div class="fields">
+        <label>Flowad Custom 시도 <select id="customAttempt"></select></label>
+        <label>Tesla HTTP Reference 시도 <select id="referenceAttempt"></select></label>
+      </div>
+      <div class="comparison-scroll" tabindex="0" role="region" aria-label="Proxy 전송 비교 표">
+        <table>
+          <thead><tr><th scope="col">관찰 항목</th><th scope="col">Flowad Custom</th><th scope="col">Tesla HTTP Reference</th></tr></thead>
+          <tbody id="comparisonRows"></tbody>
+        </table>
+      </div>
+      <button id="copyComparison" type="button">비교 JSON 복사</button>
+      <label id="comparisonOutputLabel" hidden>비교 결과 JSON <textarea id="comparisonOutput" rows="8" readonly></textarea></label>
     </section>
     <button id="reset" type="button">테스트 초기화</button>
   </div>

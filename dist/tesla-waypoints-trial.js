@@ -13,6 +13,9 @@ const actions={
 const statuses={NOT_SENT:'명령 미전송',ACCEPTED:'명령 수락',REJECTED:'명령 거절',RESULT_UNKNOWN:'명령 결과 불명확',API_ERROR:'API 또는 네트워크 오류'};
 const errors={
  WAYPOINTS_DISABLED:'현재 환경에서 Tesla 경유지 전송을 사용할 수 없습니다.',
+ REFERENCE_PROXY_DISABLED:'원본 Tesla Proxy 비교가 꺼져 있습니다.',
+ WAYPOINTS_COMPARISON_MISMATCH:'이전 시험과 차량, 장소 순서 또는 비교 조건이 다릅니다. 같은 조건으로 복원하거나 새 비교 그룹을 시작하세요.',
+ VEHICLE_NOT_PARKED:'차량이 P 기어 상태일 때 다시 시험하세요.',
  WAYPOINTS_TRIAL_DISABLED:'이 환경에서 WAYPOINTS 시험이 꺼져 있습니다.',
  WAYPOINTS_TRIAL_ACCESS_DENIED:'접근 코드를 확인하세요.',
  WAYPOINTS_TRIAL_RESET_REQUIRED:'이전 결과를 확인한 뒤 새 전송을 준비하세요.',
@@ -51,6 +54,10 @@ const message=code=>errors[code]||signedWaypointMessages[code]||code;
 const element=(tag,text)=>Object.assign(document.createElement(tag),{textContent:text});
 const coords=p=>p.latitude.toFixed(6)+', '+p.longitude.toFixed(6);
 let csrf='',accessCode='',busy=false,plan=null,preview=null,draft=[],saved=[],needsRefresh=false;
+let attempts=[],comparisonId=null,viewGroup=null,referenceEnabled=false;
+const proxyNames={FLOWAD_CUSTOM:'Flowad Custom Proxy',TESLA_HTTP_REFERENCE:'Tesla HTTP Proxy Reference'};
+const proxyImplementation=()=>$('proxyImplementation').value||'FLOWAD_CUSTOM';
+const comparisonEnabled=()=>isTrial&&referenceEnabled;
 const searches=new Map();
 const placeDetails=new Map();
 function withDetails(place){
@@ -81,6 +88,76 @@ function consentAvailable(){
 function canSend(){
  return !busy&&consentAvailable()&&$('consent').checked;
 }
+function updateAttempt(){
+ if(!plan?.attempt)return;
+ attempts=[plan.attempt,...attempts.filter(a=>a.attemptId!==plan.attempt.attemptId)];
+ viewGroup=plan.attempt.comparisonId??'ungrouped';
+}
+function comparisonAttempts(){
+ return attempts.filter(a=>(a.comparisonId??'ungrouped')===viewGroup);
+}
+function chosenAttempt(select){
+ return comparisonAttempts().find(a=>a.attemptId===select.value);
+}
+const display=value=>value==null?'미확인':typeof value==='boolean'?(value?'예':'아니요'):String(value);
+const observed=a=>a.observation?.behaviors.map(value=>actions[value]).join(' / ');
+const comparisonRows=[
+ ['SDK 커밋',a=>a.sdkCommit],['Proxy 빌드',a=>a.proxyBuild],['Fleet API 리전',a=>a.fleetRegion],
+ ['전송 전 내비 상태 (사용자 확인)',a=>({NO_ACTIVE_ROUTE:'활성 경로 없음',ACTIVE_ROUTE:'활성 경로 있음'})[a.baseline?.navigation]],
+ ['차량 펌웨어 (사용자 확인)',a=>a.baseline?.firmware||a.observation?.softwareVersion],
+ ['정차 근거',a=>({VEHICLE_REPORTED_P:'차량 API에서 P 확인',USER_REPORTED:'사용자 확인 · API 미확인'})[a.parking]],
+ ['세션 연결',a=>a.vcpDiagnostics?.sessionEstablished],
+ ['세션 Domain',a=>a.vcpDiagnostics?.sessionDomains?.join(', ')],
+ ['Tesla Action HTTP 상태',a=>a.vcpDiagnostics?.teslaHttpStatus],
+ ['SessionInfo 요청 횟수',a=>a.vcpDiagnostics?.sessionRequestCount],
+ ['서명 Action 전송 횟수',a=>a.vcpDiagnostics?.signedActionRequestCount],
+ ['RoutableMessage 상태',a=>a.vcpDiagnostics?.routableMessageOperationStatus],
+ ['RoutableMessage 오류',a=>a.vcpDiagnostics?.routableMessageFault],
+ ['응답 Payload 크기 (바이트)',a=>a.vcpDiagnostics?.responsePayloadBytes],
+ ['응답 복호화 후 크기 (바이트)',a=>a.vcpDiagnostics?.decodedPayloadBytes],
+ ['응답 인증',a=>a.vcpDiagnostics?.responseAuthenticated],
+ ['ActionStatus 존재',a=>a.vcpDiagnostics?.actionStatusPresent],
+ ['OperationStatus',a=>a.vcpDiagnostics?.operationStatus],
+ ['OperationStatus enum 명시',a=>a.vcpDiagnostics?.operationStatusFieldPresent],
+ ['ResultReason',a=>a.vcpDiagnostics?.resultReason],
+ ['Unknown Fields',a=>{
+  const d=a.vcpDiagnostics;
+  return d?.unknownFieldCount==null?null:[d.unknownFieldCount+'개',d.unknownFieldBytes+'바이트',d.unknownFieldNumbers.join(', ')].filter(Boolean).join(' · ');
+ }],
+ ['SDK 반환 결과',a=>a.vcpDiagnostics?.sdkReturnedError==null?null:a.vcpDiagnostics.sdkReturnedError?(a.vcpDiagnostics.sdkErrorCode||'오류'):'오류 없음'],
+ ['성공 판정 근거',a=>a.vcpDiagnostics?.successDecision],
+ ['API 상태',a=>statuses[a.apiStatus]],
+ ['명령 처리 시간 (ms)',a=>a.diagnostics?.elapsedMs],
+ ['차량 화면 반영 (사용자 확인)',observed],
+ ['경유지 수 (확인 / 요청)',a=>a.observation?.observedCount==null?null:a.observation.observedCount+' / '+a.expectedCount],
+ ['방문 순서 (사용자 확인)',a=>({MATCHED:'일치',DIFFERENT:'불일치'})[a.observation?.orderMatch]],
+ ['내비게이션 자동 시작 (사용자 확인)',a=>a.observation?a.observation.behaviors.includes('AUTO_GUIDANCE'):null],
+ ['사용자 추가 조작 횟수',a=>a.observation?.totalActions]
+];
+function renderComparison(){
+ $('comparisonResults').hidden=!isTrial||!attempts.length;
+ if(!isTrial||!attempts.length)return;
+ const groups=[...new Set(attempts.map(a=>a.comparisonId??'ungrouped'))];
+ if(!groups.includes(viewGroup))viewGroup=groups[0];
+ $('resultGroup').replaceChildren(...groups.map((group,index)=>new Option(group==='ungrouped'?'독립 시도':'비교 '+(groups.length-index),group)));
+ $('resultGroup').value=viewGroup;
+ const history=comparisonAttempts();
+ const selects=[$('customAttempt'),$('referenceAttempt')];
+ for(const [i,implementation] of Object.keys(proxyNames).entries()){
+  const select=selects[i],previous=select.value;
+  const entries=history.filter(a=>a.proxyImplementation===implementation);
+  select.replaceChildren(...entries.map((a,index)=>new Option(
+   '시도 '+(entries.length-index)+' · '+statuses[a.apiStatus],a.attemptId)));
+  select.value=entries.some(a=>a.attemptId===previous)?previous:entries[0]?.attemptId??'';
+  select.disabled=!entries.length;
+ }
+ const selected=selects.map(chosenAttempt);
+ $('comparisonRows').replaceChildren(...comparisonRows.map(([label,value])=>{
+  const row=element('tr',''),heading=element('th',label);heading.scope='row';
+  row.append(heading,...selected.map(attempt=>element('td',display(attempt?value(attempt):null))));
+  return row;
+ }));
+}
 function render(){
  const locked=needsRefresh||!!(plan&&(plan.apiStatus!=='NOT_SENT'||plan.pending||plan.observation));
  const children=draft.map((p,index)=>{
@@ -110,22 +187,32 @@ function render(){
  $('reuse').hidden=!$('saved').options.length;
  for(const id of ['verify','search','reuse'])for(const control of $(id).elements)control.disabled=busy||locked;
  for(const list of ['searchResults','courseSearchButtons'])for(const button of $(list).querySelectorAll('button'))button.disabled=busy||locked;
+ $('comparisonSetup').hidden=!comparisonEnabled();
+ $('orderMatchLabel').hidden=!isTrial;
+ $('proxyImplementation').disabled=busy||locked;
+ $('checkProxy').disabled=busy;
+ $('newComparison').hidden=!comparisonId;
+ $('newComparison').disabled=busy||locked;
+ $('baselineNavigation').disabled=busy||locked||!!comparisonId;
+ $('baselineFirmware').disabled=busy||locked||!!comparisonId;
  $('dry').disabled=busy||locked||draft.length<2;
  $('roadCheck').disabled=busy||locked||draft.length<2;
  $('send').disabled=!canSend();
  $('consentLabel').hidden=!consentAvailable();
+ $('checkParkedLabel').hidden=!comparisonEnabled()||!consentAvailable();
+ $('checkParked').disabled=busy;
  $('consent').disabled=busy;
  $('wire').hidden=!preview?.dryRun;
  $('wire').textContent=preview?.dryRun?JSON.stringify(preview.dryRun.body,null,2):'';
  $('summary').textContent=preview?[
-  preview.vehicleName,preview.command,
+  preview.vehicleName,preview.command,comparisonEnabled()?proxyNames[preview.proxyImplementation]:null,
   `경유지 ${preview.placeCount}개 · Place ID 검증 ${preview.verifiedCount}/${preview.placeCount} · API 명령 예정 ${preview.dryRun?.plannedCommandCount??0}회`,
   preview.transport==='SIGNED_WAYPOINTS_PROXY'?['WAYPOINTS 서명 프록시',preview.proxyBuild,preview.proxySupport==='SUPPORTED'?'지원 확인':null].filter(Boolean).join(' · '):'',
   preview.canSend&&consentAvailable()?'승인 후 전송 가능':(preview.blockers?.map(message).join(' / ')||message('PLAN_EXPIRED'))
  ].filter(Boolean).join(' · '):'장소를 검증한 뒤 Dry Run을 실행하세요.';
  $('record').hidden=!plan&&!preview;
  $('observation').hidden=!plan;
- $('reviewLabel').hidden=!plan?.pending;
+ $('reviewLabel').hidden=!(plan?.pending||(isTrial&&plan?.comparisonId&&plan.attemptedCommands&&!plan.observation));
  $('reset').disabled=busy||needsRefresh;
  const result=plan??preview;
  $('apiResult').textContent=result?[statuses[result.apiStatus],`차량 명령 호출 ${result.attemptedCommands}회`,
@@ -133,6 +220,7 @@ function render(){
   result.error?message(result.error):'',result.observation?'차량 화면 결과 기록됨 (USER_REPORTED)':'차량 화면 결과 미확인'
  ].filter(Boolean).join(' · '):'';
  for(const control of $('observation').elements)control.disabled=busy||needsRefresh;
+ renderComparison();
 }
 async function refreshConnection(){
  const r=await fetch('./api/tesla/status',{cache:'no-store'});
@@ -156,7 +244,16 @@ async function refreshConnection(){
 }
 function readTrial(result){
  saved=result.savedPlaces.map(withDetails);plan=result.plan;preview=plan;
- if(plan)draft=plan.requestedOrder.map(id=>saved.find(p=>p.id===id)??{id});
+ attempts=result.attempts??[];referenceEnabled=result.referenceEnabled===true;
+ const resume=plan??result.resume;
+ comparisonId=resume?.comparisonId??null;viewGroup=comparisonId;
+ if(resume)draft=resume.requestedOrder.map(id=>saved.find(p=>p.id===id)??{id});
+ if(isTrial){
+  $('proxyImplementation').value=plan?.proxyImplementation??'FLOWAD_CUSTOM';
+  $('baselineNavigation').value=resume?.baseline?.navigation??'UNKNOWN';
+  $('baselineFirmware').value=resume?.baseline?.firmware??'';
+  $('proxyStatus').textContent='';
+ }
  if(!plan)resetObservation();
  if(plan?.observation){
   const form=$('observation'),value=plan.observation;
@@ -252,7 +349,9 @@ $('roadCheck').onclick=()=>run(async()=>{
  status('OSRM 도로 확인 결과를 방문 장소에 표시했습니다.');
 });
 $('dry').onclick=()=>run(async()=>{
- invalidate();const result=await waypointApi('dry-run',{placeIds:draft.map(p=>p.id)});
+ const options=comparisonEnabled()?{proxyImplementation:proxyImplementation(),comparisonId:comparisonId??undefined,
+  baseline:{navigation:$('baselineNavigation').value,firmware:$('baselineFirmware').value}}:{};
+ invalidate();const result=await waypointApi('dry-run',{placeIds:draft.map(p=>p.id),...options});
  preview=result;plan=result.planId?result:null;
  status(result.planId?'Dry Run 완료. 실제 차량 명령 0회.':'Dry Run에서 전송을 차단했습니다.');
 });
@@ -260,11 +359,12 @@ $('consent').onchange=render;
 $('send').onclick=()=>{
  if(!canSend())return;
  void run(async()=>{
-  const {planId,dryRun}=preview;
+  const {planId,dryRun,proxyImplementation:approvedProxy}=preview;
   needsRefresh=true;invalidate();
   try{
-   plan=await waypointApi('send',{planId,approval:dryRun.approval,parked:true,acceptRouteReplacement:true});
-   preview=plan;needsRefresh=false;status(statuses[plan.apiStatus]);
+   plan=await waypointApi('send',{planId,approval:dryRun.approval,parked:true,acceptRouteReplacement:true,
+    ...(comparisonEnabled()?{proxyImplementation:approvedProxy,checkParked:$('checkParked').checked}:{})});
+   preview=plan;updateAttempt();needsRefresh=false;status(statuses[plan.apiStatus]);
   }catch(e){
    status(message(e.message)+' · 상태를 갱신하고 차량 화면을 확인하세요.');
   }
@@ -276,26 +376,55 @@ form('observation',async data=>{
  if(!behaviors.length){status('차량 화면에서 확인한 결과를 하나 이상 선택하세요.');return;}
  const payload={
   scenario:data.get('scenario'),behaviors,observedCount:observedCount===''?null:Number(observedCount),
+  ...(isTrial?{orderMatch:data.get('orderMatch')||'UNKNOWN'}:{}),
   observedOrder:data.get('observedOrder'),startActions:Number(data.get('startActions')),
   addActions:Number(data.get('addActions')),totalActions:Number(data.get('totalActions')),
   softwareVersion:data.get('softwareVersion'),memo:data.get('memo')
  };
  plan=await waypointApi('report',{planId:plan.planId,observation:payload});
- preview=plan;$('consent').checked=false;status('차량 화면에서 확인한 결과를 기록했습니다.');
+ preview=plan;updateAttempt();$('consent').checked=false;status('차량 화면에서 확인한 결과를 기록했습니다.');
 });
 $('copy').onclick=()=>run(async()=>{
  const {dryRun,roadResults, ...record}=plan??preview;
- const result={...record,roadResults:roadResults?.map(({id,roadAccess,roadAccessStatus})=>({id,roadAccess,roadAccessStatus})),dryRun:dryRun&&{status:dryRun.status,schemaValidated:dryRun.schemaValidated,plannedCommandCount:dryRun.plannedCommandCount,body:dryRun.body}};
+ const result=isTrial&&plan?.attempt?plan.attempt:{...record,roadResults:roadResults?.map(({id,roadAccess,roadAccessStatus})=>({id,roadAccess,roadAccessStatus})),dryRun:dryRun&&{status:dryRun.status,schemaValidated:dryRun.schemaValidated,plannedCommandCount:dryRun.plannedCommandCount,body:dryRun.body}};
  const text=JSON.stringify(result,null,2);
  $('output').value=text;$('outputLabel').hidden=false;
  try{await navigator.clipboard.writeText(text);status('결과 JSON을 복사했습니다.');}
  catch{$('output').select();status('선택한 결과 JSON을 복사하세요.');}
 });
 $('reset').onclick=()=>run(async()=>{
- if(plan)await waypointApi('reset',{planId:plan.planId,reviewed:$('review').checked});
- plan=null;draft=[];invalidate();resetObservation();$('review').checked=false;
+ const keepGroup=isTrial&&plan?.comparisonId&&plan.attemptedCommands>0;
+ if(plan){
+  const result=await waypointApi('reset',{planId:plan.planId,reviewed:$('review').checked});
+  attempts=result.attempts??attempts;
+ }
+ comparisonId=keepGroup?plan.comparisonId:comparisonId;
+ if(keepGroup&&referenceEnabled)$('proxyImplementation').value=
+  plan.proxyImplementation==='FLOWAD_CUSTOM'?'TESLA_HTTP_REFERENCE':'FLOWAD_CUSTOM';
+ if(!comparisonId)draft=[];
+ plan=null;invalidate();resetObservation();$('review').checked=false;
  $('output').value='';$('outputLabel').hidden=true;$('searchResults').replaceChildren();
- status('새 방문 순서를 준비할 수 있습니다. 검증한 장소는 다시 추가할 수 있습니다.');
+ status(keepGroup?'차량을 같은 내비 상태로 되돌린 다음 선택한 Proxy로 새 Dry Run을 실행하세요.':
+  '새 방문 순서를 준비할 수 있습니다. 검증한 장소는 다시 추가할 수 있습니다.');
+});
+$('proxyImplementation').onchange=()=>{
+ invalidate();$('proxyStatus').textContent='';void run(checkProxy);
+};
+$('baselineNavigation').onchange=$('baselineFirmware').oninput=()=>{invalidate();render();};
+$('checkProxy').onclick=()=>run(checkProxy);
+async function checkProxy(){
+ const proxy=await waypointApi('capability',{proxyImplementation:proxyImplementation()});
+ $('proxyStatus').textContent=[proxyNames[proxyImplementation()],proxy.proxySupport==='SUPPORTED'?'지원 확인':message(proxy.proxySupport),
+  proxy.proxyBuild,proxy.sdkCommit].filter(Boolean).join(' · ');
+}
+$('newComparison').onclick=()=>{comparisonId=null;invalidate();render();};
+$('resultGroup').onchange=()=>{viewGroup=$('resultGroup').value;renderComparison();};
+$('customAttempt').onchange=$('referenceAttempt').onchange=renderComparison;
+$('copyComparison').onclick=()=>run(async()=>{
+ const text=JSON.stringify(comparisonAttempts(),null,2);
+ $('comparisonOutput').value=text;$('comparisonOutputLabel').hidden=false;
+ try{await navigator.clipboard.writeText(text);status('비교 결과 JSON을 복사했습니다.');}
+ catch{$('comparisonOutput').select();status('선택한 비교 JSON을 복사하세요.');}
 });
 function resetObservation(){
  $('observation').reset();

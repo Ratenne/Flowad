@@ -54,7 +54,7 @@ export class TeslaClient {
     return this.sendNavigation(path,body,observe);
   }
   async waypointsCommand(path:string,body:unknown,proxy:Awaited<ReturnType<typeof probeWaypointsProxy>>,
-    diagnostics:WaypointsCommandDiagnostics,beforeSend?:()=>Promise<void>){
+    diagnostics:WaypointsCommandDiagnostics,beforeSend?:()=>Promise<void>,onVCP?:(data:import('./tesla-waypoints-proxy').VCPDiagnostics)=>void){
     const token=await this.access();
     if(!this.lease.data.commands)throw new Failure('COMMAND_PERMISSION_REQUIRED');
     await beforeSend?.();
@@ -66,6 +66,7 @@ export class TeslaClient {
         diagnostics.reason=reply.error??null;
         diagnostics.signedCommandAttempted=reply.signedCommandAttempted;
         diagnostics.failureStage=reply.failureStage;
+        if(reply.vcpDiagnostics)onVCP?.(reply.vcpDiagnostics);
       });
     }finally{diagnostics.elapsedMs=Date.now()-started;}
   }

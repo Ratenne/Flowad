@@ -13,3 +13,5 @@ services:
         sync: false
       - key: TESLA_WAYPOINTS_PROXY_AUTH_SECRET
         sync: false
+      - key: TESLA_WAYPOINTS_REFERENCE_ENABLED
+        value: "false"

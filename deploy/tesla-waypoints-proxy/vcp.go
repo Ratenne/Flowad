@@ -14,6 +14,7 @@ import (
 	"github.com/teslamotors/vehicle-command/pkg/connector/inet"
 	"github.com/teslamotors/vehicle-command/pkg/protocol"
 	universal "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/universalmessage"
+	"github.com/teslamotors/vehicle-command/pkg/vcpobserve"
 	"github.com/teslamotors/vehicle-command/pkg/vehicle"
 	"google.golang.org/protobuf/proto"
 )
@@ -83,7 +84,11 @@ func (c *fleetConnector) Send(ctx context.Context, payload []byte) error {
 	var response struct {
 		Payload []byte `json:"response"`
 	}
-	if json.Unmarshal(body, &response) != nil || len(response.Payload) == 0 {
+	err = json.Unmarshal(body, &response)
+	if observer := vcpobserve.From(ctx); observer != nil && !handshake {
+		observer.FleetEnvelope(len(response.Payload), err)
+	}
+	if err != nil || len(response.Payload) == 0 {
 		return protocol.NewError("invalid Fleet response", !handshake, false)
 	}
 	select {
@@ -114,6 +119,8 @@ func newVCPSender(key protocol.ECDHPrivateKey) sender {
 	transport := &http.Transport{TLSHandshakeTimeout: 4 * time.Second, MaxIdleConnsPerHost: 2, IdleConnTimeout: 25 * time.Second}
 	client := &http.Client{Transport: transport, Timeout: 9 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return func(ctx context.Context, vin, bearer, waypoints string) result {
+		trace := newTrace(customImplementation, universal.Domain_DOMAIN_INFOTAINMENT)
+		ctx = vcpobserve.WithObserver(ctx, trace)
 		conn := &fleetConnector{client: client, vin: vin, bearer: bearer, inbox: make(chan []byte, connector.BufferSize)}
 		car, err := vehicle.NewVehicle(conn, key, nil)
 		if err != nil {
@@ -123,14 +130,11 @@ func newVCPSender(key protocol.ECDHPrivateKey) sender {
 		if err = car.Connect(ctx); err == nil {
 			err = car.StartSession(ctx, []universal.Domain{universal.Domain_DOMAIN_INFOTAINMENT})
 		}
-		if err != nil {
-			return normalized(err, false, int(conn.status.Load()), "VCP_SESSION")
+		trace.SessionResult(err)
+		if err == nil {
+			trace.SDKResult(car.NavigateToWaypoints(ctx, waypoints))
 		}
-		err = car.NavigateToWaypoints(ctx, waypoints)
-		if err != nil {
-			return normalized(err, conn.attempted.Load(), int(conn.status.Load()), "TESLA_COMMAND")
-		}
-		return result{SignedCommandAttempted: conn.attempted.Load(), TeslaHTTPStatus: int(conn.status.Load()), Response: &commandResponse{Result: true}}
+		return trace.result(ctx)
 	}
 }
 func normalized(err error, attempted bool, status int, stage string) result {
@@ -150,7 +154,7 @@ func normalized(err error, attempted bool, status int, stage string) result {
 		code = "PERMISSION_DENIED"
 	case status == 402:
 		code = "PAYMENT_REQUIRED"
-	case status == 421:
+	case status == 421 || errors.Is(err, errRegionMismatch):
 		code = "INCORRECT_REGION"
 	case status == 429:
 		code = "TESLA_RATE_LIMIT"

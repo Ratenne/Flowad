@@ -1,5 +1,6 @@
 import {signedWaypointMessages} from '../dist/tesla-multi.js';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
@@ -45,13 +46,17 @@ const fetch=async(url,init)=>{
    return serverPlan;
   }
   if(action==='send')return {...serverPlan,apiStatus:'ACCEPTED',attemptedCommands:1,canSend:false,pending:true};
+  if(action==='repeat')return {...serverPlan,planId:'next-plan',comparisonId:body.comparisonId,apiStatus:'ACCEPTED',
+   attemptedCommands:1,awaitingObservation:true,canSend:false,roadResults:places,
+   attempt:{attemptId:'next-attempt',planId:'next-plan',comparisonId:body.comparisonId,
+    proxyImplementation:body.proxyImplementation,apiStatus:'ACCEPTED'}};
   if(action==='report')return {...serverPlan,apiStatus:'ACCEPTED',attemptedCommands:1,canSend:false,observation:{source:'USER_REPORTED',...body.observation}};
   if(action==='reset')return {plan:null};
   throw Error(action);
  };
  return response(result());
 };
-const context=vm.createContext({signedWaypointMessages,
+const context=vm.createContext({signedWaypointMessages,crypto:{randomUUID},
  location:{pathname:'/flowad/tesla-waypoints-trial',hash:''},document:{getElementById:id=>nodes[id],createElement:()=>new Element()},navigator:{clipboard:{writeText:async text=>copied.push(text)}},
  fetch,URLSearchParams,Option:class{constructor(label,value){this.label=label;this.value=value;}},
  FormData:class{constructor(form){this.data=form.data??{}}get(key){return this.data[key]??''}getAll(key){return this.get(key)}}
@@ -190,3 +195,34 @@ assert.equal(calls.at(-1).body.pythonProfile,'1.24.0');
 nodes.pythonProfile.value='1.25.0';nodes.pythonProfile.onchange();await settle();
 assert.equal(calls.at(-1).body.pythonProfile,'1.25.0');
 console.log('PASS: Go address preserves spaces and commas, Python shows Place ID only, and profile changes invalidate approval.');
+
+Object.assign(comparisonFixture,{repeatEnabled:true,plan:{...serverPlan,requestedOrder:places.map(p=>p.id),
+ apiStatus:'ACCEPTED',awaitingObservation:true,baseline:{navigation:'ACTIVE_ROUTE',firmware:'2026.44.25'},
+ proxyImplementation:'FLOWAD_CUSTOM',comparisonId:'same-conditions'}});
+vm.runInContext('readTrial(comparisonFixture); render()',context);
+assert.equal(nodes.send.textContent,'WAYPOINTS 다시 전송');
+assert.equal(nodes.duplicateLabel.hidden,false);
+assert.equal(nodes.dry.disabled,true);
+nodes.consent.checked=true;nodes.consent.onchange();
+assert.equal(nodes.send.disabled,true);
+nodes.duplicate.checked=true;nodes.duplicate.onchange();
+assert.equal(nodes.send.disabled,false);
+const before=calls.length;
+nodes.send.onclick();nodes.send.onclick();
+assert.equal(nodes.send.textContent,'차량 명령 전송 중');
+await settle();
+assert.deepEqual(calls.slice(before).map(c=>c.action),['repeat']);
+assert.deepEqual(calls.at(-1).body.placeIds,places.map(p=>p.id));
+assert.equal(calls.at(-1).body.baseline.firmware,'2026.44.25');
+assert.equal(calls.at(-1).body.previousAttemptId,'custom');
+assert.equal(calls.at(-1).body.acknowledgeDuplicate,true);
+assert.match(calls.at(-1).body.requestId,/^[0-9a-f-]{36}$/);
+assert.equal(nodes.places.children.length,2);
+assert.equal(nodes.send.textContent,'WAYPOINTS 다시 전송');
+assert.equal(nodes.send.disabled,true);
+assert.equal(nodes.customAttempt.options.length,2);
+nodes.proxyImplementation.value='TESLA_PYTHON_REFERENCE';
+nodes.proxyImplementation.onchange();await settle();
+nodes.pythonProfile.value='1.25.0';nodes.pythonProfile.onchange();await settle();
+assert.equal(nodes.send.textContent,'변경된 설정으로 WAYPOINTS 전송');
+console.log('PASS: repeat keeps the draft and comparison, requires duplicate confirmation, and blocks double clicks.');

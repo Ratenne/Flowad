@@ -1,4 +1,4 @@
-import {probeWaypointsProxy,proxyConfigurationIssue,signedWaypointsTransport,waypointsProxyState,proxyImplementationSchema,pythonProfile,type ProxyImplementation} from './tesla-waypoints-proxy';
+import {probeWaypointsProxy,proxyConfigurationIssue,signedWaypointsTransport,waypointsProxyState,proxyImplementationSchema,pythonProfile,type ProxyImplementation, type ProxyState} from './tesla-waypoints-proxy';
 import {experimentSchema,experimentWire,wireFormat} from './waypoints-formats';
 import type {Context,Hono} from 'hono';
 import {z} from 'zod';
@@ -24,6 +24,12 @@ const implementationOf=(trial:WaypointsTrial):ProxyImplementation=>trial.impleme
 const planInput=z.object({planId:z.uuid()});
 const placeIds=z.array(placeId).min(2).max(maxNavigationStops)
  .refine(ids=>new Set(ids).size===ids.length);
+const selectionInput=z.object({placeIds:placeIds.optional(),experiment:experimentSchema.optional(),
+ proxyImplementation:proxyImplementationSchema.optional(),pythonProfile:pythonProfile.optional(),
+ sameStops:z.literal(true).optional(),comparisonId:z.uuid().optional(),baseline:baselineSchema.optional()});
+const consentInput=z.object({parked:z.literal(true),acceptRouteReplacement:z.literal(true),checkParked:z.boolean().optional()});
+type Selection=z.output<typeof selectionInput>;
+type Consent=z.output<typeof consentInput>;
 const driveState=z.object({shift_state:z.string().nullable().optional()});
 const actions=z.number().int().min(0).max(200);
 const observation=z.object({
@@ -83,6 +89,10 @@ function apiStatus(p:TrialPlan){
  if(p.error==='COMMAND_REJECTED')return 'REJECTED';
  return p.error?'API_ERROR':'NOT_SENT';
 }
+function duplicateRisk(attempt:Pick<ArchivedAttempt['summary'],'apiStatus'|'observation'>){
+ return attempt.apiStatus==='RESULT_UNKNOWN'?'UNKNOWN_RESULT':
+  attempt.apiStatus==='ACCEPTED'&&!attempt.observation?'UNCONFIRMED_ACCEPTANCE':null;
+}
 function view(p:TrialPlan,s:Session,env:Env){
  const trial=p.waypointsTrial,places=freshPlaces(s);
  const selectedPlaces=trial.placeIds.map(id=>places.find(place=>place.id===id));
@@ -109,7 +119,7 @@ function view(p:TrialPlan,s:Session,env:Env){
   requestedOrder:trial.placeIds,placeCount:count,verifiedCount:trial.placeIds.length,currentVerifiedCount,
   dryRun:trial.dryRunApproval?{status:'DRY_RUN_VALIDATED',schemaValidated:true,plannedCommandCount:1,
    ...wire,...(p.status==='NOT_SENT'&&!trial.observation?{approval:trial.dryRunApproval}:{})}:null,
-  expiresAt:p.expires,canSend:blockers.length===0,blockers,pending:p.pending,apiStatus:apiStatus(p),
+  expiresAt:p.expires,canSend:blockers.length===0,blockers,pending:p.pending,inFlight:p.status==='SENDING',awaitingObservation:p.status!=='SENDING'&&!trial.observation&&!!duplicateRisk({apiStatus:apiStatus(p),observation:null}),apiStatus:apiStatus(p),
   attemptedCommands:p.attempted,acceptedCommands:p.status==='API_ACCEPTED'?1:0,diagnostics:trial.diagnostics,error:p.error,
   commandStatus:p.status==='API_ACCEPTED'?'COMMAND_API_ACCEPTED':p.attempted?(p.pending?'COMMAND_RESULT_UNKNOWN':'COMMAND_REJECTED'):'COMMAND_NOT_SENT',
   vehicleNavigationStatus:'VEHICLE_NAVIGATION_NOT_CONFIRMED',
@@ -119,8 +129,11 @@ function view(p:TrialPlan,s:Session,env:Env){
 }
 function attemptSummary(p:TrialPlan){
  const t=p.waypointsTrial,o=t.observation;
- return {attemptId:p.id,comparisonId:t.comparison?.id,proxyImplementation:implementationOf(t),
-  sdkCommit:t.proxyState?.sdkCommit,sdkVersion:t.proxyState?.sdkVersion,protocolVersion:t.proxyState?.protocolVersion,
+ return {attemptId:t.attemptId??p.id,planId:p.id,requestedAt:t.requestedAt,sentAt:t.sentAt,
+  attemptedCommands:p.attempted,acceptedCommands:p.status==='API_ACCEPTED'?1:0,
+  vehicleNavigationStatus:o?'USER_REPORTED':'VEHICLE_NAVIGATION_NOT_CONFIRMED',
+  comparisonId:t.comparison?.id,proxyImplementation:implementationOf(t),
+  sdkCommit:t.proxyState?.sdkCommit,sdkVersion:t.proxyState?.sdkVersion??t.pythonProfile,protocolVersion:t.proxyState?.protocolVersion,
   waypointsFormat:formatOf(t),proxyBuild:t.proxyState?.proxyBuild,
   fleetRegion:new URL(AUDIENCE).hostname,baseline:t.comparison?.baseline,
   expectedCount:wireOf(t).count,parking:t.parkedEvidence,apiStatus:apiStatus(p),error:p.error,
@@ -129,11 +142,11 @@ function attemptSummary(p:TrialPlan){
    orderMatch:o.orderMatch,totalActions:o.totalActions,
    softwareVersion:baselineSchema.shape.firmware.safeParse(o.softwareVersion).data}:null};
 }
-export type ArchivedAttempt={vehicle:string;placeIds:string[];experiment?:WaypointsTrial['experiment'];comparison?:Comparison;summary:ReturnType<typeof attemptSummary>};
+export type ArchivedAttempt={vehicle:string;requestId?:string;requestBody?:{waypoints:string};observation?:TrialObservation;placeIds:string[];experiment?:WaypointsTrial['experiment'];comparison?:Comparison;summary:ReturnType<typeof attemptSummary>};
 function storeAttempt(s:Session,p:TrialPlan){
  if(p.mode!=='WAYPOINTS_TRIAL'||(!p.attempted&&p.status==='NOT_SENT'))return;
- s.waypointsAttempts=[{vehicle:p.vehicle,placeIds:p.waypointsTrial.placeIds,experiment:p.waypointsTrial.experiment,comparison:p.waypointsTrial.comparison,summary:attemptSummary(p)},
-  ...(s.waypointsAttempts??[]).filter(a=>a.summary.attemptId!==p.id)].slice(0,12);
+ s.waypointsAttempts=[{vehicle:p.vehicle,requestId:p.waypointsTrial.requestId,observation:p.waypointsTrial.observation,requestBody:wireOf(p.waypointsTrial).wire.body,placeIds:p.waypointsTrial.placeIds,experiment:p.waypointsTrial.experiment,comparison:p.waypointsTrial.comparison,summary:attemptSummary(p)},
+  ...(s.waypointsAttempts??[]).filter(a=>(a.summary.planId??a.summary.attemptId)!==p.id)];
 }
 function audit(p:TrialPlan,s:Session,env:Env){
  if(env.SAFE_UPSTREAM_DIAGNOSTICS!=='true')return;
@@ -164,6 +177,21 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   if(p?.mode!==mode||!p.waypointsTrial||p.id!==id||p.vehicle!==vehicle)throw new Failure('PLAN_EXPIRED');
   return p as TrialPlan;
  }
+ // Each handler owns the D1 lease. A persisted SENDING record seen by a
+ // subsequent handler is a recovered request, not a concurrent active send.
+ function recoverTrial(s:Session){
+  const p=s.plan;
+  if(p?.mode!=='WAYPOINTS_TRIAL'||!p.waypointsTrial)return;
+  const sent=p.status==='SENDING';
+  if(!sent&&!(p.status==='NOT_SENT'&&p.waypointsTrial.requestId))return;
+  p.status='API_FAILED';p.pending=sent;p.error=sent?'COMMAND_RESULT_UNKNOWN':'WAYPOINTS_PRECHECK_INTERRUPTED';
+  storeAttempt(s,p as TrialPlan);
+ }
+ if(trial)operation('attempt-detail',{attemptId:z.uuid()},async(_c,{data:s},vehicle,input)=>{
+  const row=s.waypointsAttempts?.find(a=>a.vehicle===vehicle&&a.summary.attemptId===input.attemptId);
+  if(!row)throw new Failure('PLAN_EXPIRED');
+  return {attempt:row.summary,requestBody:row.requestBody??wireOf({placeIds:row.placeIds,experiment:row.experiment,vehicleName:''}).wire.body,observation:row.observation};
+ });
  if(trial)operation('invalidate',planInput.shape,async(_c,{data:s},vehicle,input)=>{
   const p=find(s,input.planId,vehicle);
   if(p.status==='NOT_SENT'&&!p.pending)delete p.waypointsTrial.dryRunApproval;
@@ -178,13 +206,14 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   return waypointsProxyState(c.env,input.proxyImplementation,input.format,input.pythonProfile);
  });
  operation('status',{},async(c,{data:s},vehicle)=>{
+  if(trial)recoverTrial(s);
   const history=trial?(s.waypointsAttempts??[]).filter(a=>a.vehicle===vehicle):[];
-  const previous=history.find(a=>a.comparison);
+  const previous=s.waypointsResetFor===vehicle?undefined:history.find(a=>a.comparison);
   return {vehicleName:label(s,vehicle),savedPlaces:freshPlaces(s).map(placeView),liveEnabled:liveEnabled(c.env),
    plan:s.plan?.mode===mode&&s.plan.vehicle===vehicle?view(s.plan as TrialPlan,s,c.env):null,
    ...(trial?{referenceEnabled:c.env.TESLA_WAYPOINTS_REFERENCE_ENABLED==='true',formatsEnabled:c.env.TESLA_WAYPOINTS_FORMATS_ENABLED==='true',
-    pythonEnabled:c.env.TESLA_WAYPOINTS_PYTHON_ENABLED==='true',attempts:history.map(a=>a.summary),
-    resume:previous?.comparison?{comparisonId:previous.comparison.id,baseline:previous.comparison.baseline,requestedOrder:history.find(a=>a.comparison?.id===previous.comparison?.id&&a.placeIds.length)?.placeIds??previous.placeIds,experiment:previous.experiment}:null}:{})};
+    pythonEnabled:c.env.TESLA_WAYPOINTS_PYTHON_ENABLED==='true',attempts:history.map(a=>a.summary),repeatEnabled:liveEnabled(c.env),duplicateRisk:history[0]?duplicateRisk(history[0].summary):null,
+    resume:previous?.comparison?{comparisonId:previous.comparison.id,baseline:previous.comparison.baseline,proxyImplementation:previous.summary.proxyImplementation,pythonProfile:previous.summary.sdkVersion,requestedOrder:history.find(a=>a.comparison?.id===previous.comparison?.id&&a.placeIds.length)?.placeIds??previous.placeIds,experiment:previous.experiment}:null}:{})};
  });
  operation('search',{query:z.string().trim().min(2).max(150)},async(c,{data:s},_vehicle,{query})=>{
   const places=await searchTrialPlaces(query,c.env);
@@ -213,8 +242,7 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   await assessRoads(c.env,s,verified);
   return {roadResults:verified.map(placeView)};
  });
- operation('dry-run',{placeIds:placeIds.optional(),experiment:experimentSchema.optional(),proxyImplementation:proxyImplementationSchema.optional(),
-  pythonProfile:pythonProfile.optional(),sameStops:z.literal(true).optional(),comparisonId:z.uuid().optional(),baseline:baselineSchema.optional()},async(c,{data:s},vehicle,input)=>{
+ async function prepare(c:C,s:Session,vehicle:string,input:Selection,repeated=false){
   const implementation=trial?input.proxyImplementation??'FLOWAD_CUSTOM':'FLOWAD_CUSTOM';
   const {experiment}=input,format=experiment?.format??'PLACE_ID';
   if(!trial&&(input.proxyImplementation&&input.proxyImplementation!=='FLOWAD_CUSTOM'||input.comparisonId||experiment||input.pythonProfile))
@@ -224,9 +252,23 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   const issue=proxyConfigurationIssue(c.env,implementation,format);
   if(issue==='REFERENCE_PROXY_DISABLED'||issue==='WAYPOINTS_FORMATS_DISABLED'||issue==='PYTHON_PLACE_ID_ONLY')throw new Failure(issue,403);
   const ids=input.placeIds??[];
-  if(s.plan?.pending)throw new Failure('DUPLICATE_OR_UNCONFIRMED_COMMAND',409);
-  if(s.plan?.mode===mode&&(s.plan.status!=='NOT_SENT'||s.plan.waypointsTrial?.observation))throw new Failure('WAYPOINTS_TRIAL_RESET_REQUIRED',409);
-  const places=freshPlaces(s),matches=ids.map(id=>places.find(place=>place.id===id));
+  if(!repeated&&s.plan?.pending)throw new Failure('DUPLICATE_OR_UNCONFIRMED_COMMAND',409);
+  if(!repeated&&s.plan?.mode===mode&&(s.plan.status!=='NOT_SENT'||s.plan.waypointsTrial?.observation))throw new Failure('WAYPOINTS_TRIAL_RESET_REQUIRED',409);
+  const places=freshPlaces(s);
+  if(repeated){
+   const missing=ids.filter(id=>!places.some(place=>place.id===id));
+   // Reuse valid evidence. Provider quota and per-call timeout still apply to
+   // expired/changed IDs. The session lease is verified before any send.
+   for(const start of Array.from({length:Math.ceil(missing.length/4)},(_,i)=>i*4)){
+    const renewed=await Promise.allSettled(missing.slice(start,start+4).map(id=>lookupTrialPlace(id,c.env)));
+    for(const result of renewed){
+     if(result.status==='rejected')throw result.reason;
+     savePlace(s,result.value);
+     places.push(result.value);
+    }
+   }
+  }
+  const matches=ids.map(id=>places.find(place=>place.id===id));
   const verified=matches.filter((place):place is TrialPlaceEvidence=>!!place);
   const verifiedCount=verified.length;
   // OSRM checks run only on the optional road-check endpoint.
@@ -241,7 +283,7 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
     failureStage:'GOOGLE_PLACE_VALIDATION'};
    if(c.env.SAFE_UPSTREAM_DIAGNOSTICS==='true')console.info(JSON.stringify({event:'tesla_waypoints_trial',
     testPlanId:id,mode,command,stopCount:result.stopCount,verifiedCount,failureStage:result.failureStage,blockers}));
-   return result;
+   return {blocked:result};
   }
   const {wire,count}=wireOf({placeIds:ids,experiment,vehicleName:''}),evidence=await placeEvidenceHash(matches);
   const baseline=input.baseline??{navigation:'UNKNOWN',firmware:''};
@@ -249,21 +291,34 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   const history=input.comparisonId?(s.waypointsAttempts??[]).filter(a=>a.vehicle===vehicle&&a.comparison?.id===input.comparisonId):[];
   const previous=history[0]?.comparison;
   const sameFormat=history.find(a=>(a.summary.waypointsFormat??'PLACE_ID')===format);
-  if(input.comparisonId&&(!previous||JSON.stringify(previous.baseline)!==JSON.stringify(baseline)||previous.locationGranted!==!!s.locationGranted||
-    (sameFormat?sameFormat.comparison?.inputHash!==inputHash:
-     !input.sameStops||history.some(a=>count!==null&&a.summary.expectedCount!==null&&a.summary.expectedCount!==count))))
+  if(input.comparisonId&&(!previous||(!repeated&&(JSON.stringify(previous.baseline)!==JSON.stringify(baseline)||
+    previous.locationGranted!==!!s.locationGranted||(sameFormat?sameFormat.comparison?.inputHash!==inputHash:
+     !input.sameStops||history.some(a=>count!==null&&a.summary.expectedCount!==null&&a.summary.expectedCount!==count))))))
    throw new Failure('WAYPOINTS_COMPARISON_MISMATCH',409);
-  const comparison=trial&&(input.baseline||input.proxyImplementation||experiment)?
+  const comparison=trial&&(repeated||input.baseline||input.proxyImplementation||experiment)?
    {id:previous?.id??crypto.randomUUID(),inputHash,baseline,locationGranted:!!s.locationGranted}:undefined;
-  const proxyState=await waypointsProxyState(c.env,implementation,format,profile);
+  const proxyState=repeated?undefined:await waypointsProxyState(c.env,implementation,format,profile);
   const p:TrialPlan={id,mode,vehicle,expires:Math.min(now()+300,...matches.map(p=>p!.expires)),
    stops:[],attempted:0,status:'NOT_SENT',vehicleStatus:'VEHICLE_NOT_CONFIRMED',pending:false,
-   waypointsTrial:{placeIds:ids,experiment,pythonProfile:profile,vehicleName:label(s,vehicle),placeEvidenceHash:evidence,proxyState,implementation,comparison,dryRunApproval:await hash(JSON.stringify([id,vehicle,wire,evidence,implementation,format,profile,proxyState.sdkCommit??proxyState.sdkVersion,proxyState.protocolVersion,proxyState.protobufVersion,comparison?.id]))}};
+   waypointsTrial:{placeIds:ids,experiment,pythonProfile:profile,vehicleName:label(s,vehicle),placeEvidenceHash:evidence,proxyState,implementation,comparison}};
+  if(proxyState)p.waypointsTrial.dryRunApproval=await approvalFor(p,proxyState);
+  return {plan:p};
+ }
+ function approvalFor(p:TrialPlan,proxy:ProxyState){
+  const t=p.waypointsTrial;
+  return hash(JSON.stringify([p.id,p.vehicle,wireOf(t).wire,t.placeEvidenceHash,implementationOf(t),formatOf(t),t.pythonProfile,
+   proxy.sdkCommit??proxy.sdkVersion,proxy.protocolVersion,proxy.protobufVersion,t.comparison?.id]));
+ }
+ operation('dry-run',selectionInput.shape,async(c,{data:s},vehicle,input)=>{
+  const prepared=await prepare(c,s,vehicle,input);
+  if(!prepared.plan)return prepared.blocked;
+  const p=prepared.plan;
   s.plan=p;
+  if(trial)delete s.waypointsResetFor;
   audit(p,s,c.env);
   return view(p,s,c.env);
  });
- operation('send',{...planInput.shape,approval:z.string().min(1).max(100),parked:z.literal(true),acceptRouteReplacement:z.literal(true),checkParked:z.boolean().optional(),pythonProfile:pythonProfile.optional(),proxyImplementation:proxyImplementationSchema.optional()},async(c,l,vehicle,input)=>{
+ operation('send',{...planInput.shape,...consentInput.shape,approval:z.string().min(1).max(100),pythonProfile:pythonProfile.optional(),proxyImplementation:proxyImplementationSchema.optional()},async(c,l,vehicle,input)=>{
   const s=l.data,p=find(s,input.planId,vehicle),t=p.waypointsTrial;
   if(!liveEnabled(c.env))throw new Failure('MULTI_STOP_SEND_DISABLED',403);
   if(p.expires<=now())throw new Failure('PLAN_EXPIRED');
@@ -275,10 +330,58 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   if((input.proxyImplementation??'FLOWAD_CUSTOM')!==implementation||input.pythonProfile!==t.pythonProfile)throw new Failure('WAYPOINTS_TRIAL_APPROVAL_REQUIRED',403);
   if(t.dryRunApproval!==input.approval)throw new Failure('WAYPOINTS_TRIAL_APPROVAL_REQUIRED',403);
   if(t.proxyState?.proxySupport!=='SUPPORTED')throw new Failure(t.proxyState?.proxySupport??'DRY_RUN_REQUIRED');
+  if(trial)requireAttemptSpace(s);
   const proxy=await probeWaypointsProxy(c.env,implementation,formatOf(t),t.pythonProfile);
   if(t.proxyState.sdkCommit&&t.proxyState.sdkCommit!==proxy.sdkCommit)throw new Failure('DRY_RUN_REQUIRED',409);
   if(t.proxyState.sdkVersion!==proxy.sdkVersion||t.proxyState.protocolVersion!==proxy.protocolVersion||
     t.proxyState.protobufVersion!==proxy.protobufVersion)throw new Failure('DRY_RUN_REQUIRED',409);
+  return dispatch(c,l,p,input,proxy);
+ });
+ if(trial)operation('repeat',{...selectionInput.shape,...consentInput.shape,previousAttemptId:z.uuid(),requestId:z.uuid(),
+  acknowledgeDuplicate:z.literal(true).optional()},async(c,l,vehicle,input)=>{
+  const s=l.data;
+  if(!liveEnabled(c.env))throw new Failure('MULTI_STOP_SEND_DISABLED',403);
+  recoverTrial(s);
+  if(s.plan?.pending&&(s.plan.mode!==mode||s.plan.vehicle!==vehicle))throw new Failure('DUPLICATE_OR_UNCONFIRMED_COMMAND',409);
+  if(s.plan?.mode===mode&&s.plan.status!=='NOT_SENT'&&s.plan.waypointsTrial)storeAttempt(s,s.plan as TrialPlan);
+  const history=s.waypointsAttempts??[],last=history.find(a=>a.vehicle===vehicle);
+  if(s.waypointsResetFor===vehicle||last?.summary.attemptId!==input.previousAttemptId||history.some(a=>a.requestId===input.requestId))
+   throw new Failure('WAYPOINTS_ATTEMPT_CHANGED',409);
+  if(s.plan?.mode===mode&&s.plan.status==='NOT_SENT')throw new Failure('WAYPOINTS_ATTEMPT_CHANGED',409);
+  if(duplicateRisk(last.summary)&&!input.acknowledgeDuplicate)throw new Failure('WAYPOINTS_DUPLICATE_ACK_REQUIRED',409);
+  requireAttemptSpace(s);
+  const prepared=await prepare(c,s,vehicle,input,true);
+  if(!prepared.plan)return prepared.blocked;
+  const p=prepared.plan;
+  p.waypointsTrial.requestId=input.requestId;
+  markRequested(p);
+  s.plan=p;
+  delete s.waypointsResetFor;
+  try{
+   const proxy=await probeWaypointsProxy(c.env,implementationOf(p.waypointsTrial),formatOf(p.waypointsTrial),p.waypointsTrial.pythonProfile);
+   p.waypointsTrial.dryRunApproval=await approvalFor(p,proxy);
+   return await dispatch(c,l,p,input,proxy);
+  }catch(error){
+   if(p.status!=='NOT_SENT')throw error;
+   p.status='API_FAILED';p.error=error instanceof Failure?error.code:'PROXY_UNAVAILABLE';
+   p.waypointsTrial.diagnostics={httpStatus:null,result:null,reason:null,elapsedMs:null,failureStage:'PROXY'};
+   storeAttempt(s,p);
+   audit(p,s,c.env);
+   return view(p,s,c.env);
+  }
+ });
+ function requireAttemptSpace(s:Session){
+  // Leave room in the encrypted D1 row for the new request and diagnostics.
+  if(new TextEncoder().encode(JSON.stringify(s)).length>1_300_000)throw new Failure('WAYPOINTS_ATTEMPT_STORAGE_LIMIT',409);
+ }
+ function markRequested(p:TrialPlan){
+  if(!trial)return;
+  p.waypointsTrial.attemptId??=crypto.randomUUID();
+  p.waypointsTrial.requestedAt??=new Date().toISOString();
+ }
+ async function dispatch(c:C,l:Lease,p:TrialPlan,input:Consent,proxy:Awaited<ReturnType<typeof probeWaypointsProxy>>){
+  const s=l.data,t=p.waypointsTrial,vehicle=p.vehicle;
+  markRequested(p);
   t.proxyState={proxySupport:proxy.proxySupport,proxyBuild:proxy.proxyBuild,sdkCommit:proxy.sdkCommit,
    sdkVersion:proxy.sdkVersion,protocolVersion:proxy.protocolVersion,protobufVersion:proxy.protobufVersion};
   const {wire}=wireOf(t);
@@ -303,6 +406,7 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
     if(p.expires<=now())throw new Failure('PLAN_EXPIRED');
     if(s.selected!==vehicle||!Object.hasOwn(s.vehicles,vehicle))throw new Failure('NO_VEHICLE_SELECTED');
     if(t.comparison&&t.comparison.locationGranted!==!!s.locationGranted)throw new Failure('WAYPOINTS_COMPARISON_MISMATCH',409);
+    if(trial)t.sentAt=new Date().toISOString();
     p.status='SENDING';p.attempted=1;p.pending=true;p.error='COMMAND_RESULT_UNKNOWN';
     storeAttempt(s,p);
     await l.save();
@@ -319,7 +423,7 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
    audit(p,s,c.env);
   }
   return view(p,s,c.env);
- });
+ }
  operation('report',{...planInput.shape,observation},async(c,{data:s},vehicle,input)=>{
   const p=find(s,input.planId,vehicle);
   p.waypointsTrial.observation={...input.observation,source:'USER_REPORTED',recordedAt:new Date().toISOString()};
@@ -333,6 +437,7 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   if((p.pending||(trial&&p.attempted>0&&p.waypointsTrial.comparison&&!p.waypointsTrial.observation))&&!input.reviewed)throw new Failure('WAYPOINTS_TRIAL_REVIEW_REQUIRED',409);
   storeAttempt(s,p);
   delete s.plan;
+  if(trial)s.waypointsResetFor=vehicle;
   return {plan:null,...(trial?{attempts:(s.waypointsAttempts??[]).filter(a=>a.vehicle===vehicle).map(a=>a.summary)}:{})};
  });
 }

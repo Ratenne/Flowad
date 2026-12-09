@@ -95,8 +95,10 @@
       <p id="summary">장소를 검증한 뒤 Dry Run을 실행하세요.</p>
       <pre id="wire" hidden></pre>
       <label id="consentLabel" hidden><input id="consent" type="checkbox"> 차량이 정차 중이며 위 차량과 JSON을 확인했습니다. 기존 경로가 변경될 수 있음에 동의합니다.</label>
+      <label id="duplicateLabel" hidden><input id="duplicate" type="checkbox"> <span id="duplicateWarning"></span></label>
       <label id="checkParkedLabel" hidden><input id="checkParked" type="checkbox"> 차량 API에서 P 기어 확인도 요청합니다. 실시간 조회 1회가 Tesla 사용량에 포함될 수 있습니다.</label>
       <button id="send" type="button" disabled>실제 차량으로 WAYPOINTS 전송</button>
+      <button id="refreshTrial" type="button" hidden>전송 상태 갱신</button>
       <p id="apiResult" role="status"></p>
     </section>
     <section id="record" hidden>
@@ -145,6 +147,7 @@
           <tbody id="comparisonRows"></tbody>
         </table>
       </div>
+      <pre id="attemptBody" hidden></pre>
       <button id="copyComparison" type="button">비교 JSON 복사</button>
       <label id="comparisonOutputLabel" hidden>비교 결과 JSON <textarea id="comparisonOutput" rows="8" readonly></textarea></label>
     </section>

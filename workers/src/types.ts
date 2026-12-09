@@ -88,6 +88,7 @@ export interface WaypointsCommandDiagnostics {
   signedCommandAttempted?:boolean; failureStage?:string;
 }
 export interface WaypointsTrial {
+  attemptId?:string; requestId?:string; requestedAt?:string; sentAt?:string;
   placeIds:string[]; vehicleName:string; dryRunApproval?:string; placeEvidenceHash?:string;
   diagnostics?:WaypointsCommandDiagnostics;
   proxyState?:import('./tesla-waypoints-proxy').ProxyState;
@@ -131,5 +132,6 @@ export interface Session {
   vehicles: Record<string, string>; vehicleNames?:Record<string,string>; selected?: string; lastVehicle?: string; plan?: Plan;
   activeDestination?: ActiveDestinationObservation;
   trialPlaces?:TrialPlaceEvidence[];
+  waypointsResetFor?:string;
   waypointsAttempts?:import('./tesla-waypoints-trial').ArchivedAttempt[];
 }

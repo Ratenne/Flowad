@@ -97,7 +97,7 @@ it('previews one ordered command with zero Tesla calls, requires approval, then 
   observedOrder:'C, B, A',startActions:1,addActions:0,totalActions:1,softwareVersion:'test',memo:'메모'};
  expect(await a.trial('report',{planId:a.p.planId,observation})).toMatchObject({apiStatus:'ACCEPTED',vehicleConfirmation:'USER_REPORTED',observation,pending:false});
  expect(await a.trial('reset',{planId:a.p.planId,reviewed:false})).toMatchObject({plan:null,
-  attempts:[{attemptId:a.p.planId,apiStatus:'ACCEPTED'}]});
+  attempts:[{planId:a.p.planId,apiStatus:'ACCEPTED'}]});
  expect(commandCalls(fn)).toHaveLength(1);
 });
 
@@ -376,8 +376,8 @@ it('binds each comparison approval to one implementation and retains both saniti
  expect(commands[0][1]?.body).toBe(commands[1][1]?.body);
  const history=await a.trial('status') as {attempts:unknown[]};
  expect(history).toMatchObject({attempts:[
-  {attemptId:second.planId,comparisonId:first.comparisonId,proxyImplementation:reference},
-  {attemptId:first.planId,comparisonId:first.comparisonId,proxyImplementation:custom}
+  {planId:second.planId,comparisonId:first.comparisonId,proxyImplementation:reference},
+  {planId:first.planId,comparisonId:first.comparisonId,proxyImplementation:custom}
  ]});
  expect(JSON.stringify(history.attempts)).not.toMatch(/approval|sensitive-fixture|Bearer|mock_place_id/);
  expect(await a.post('navigation/waypoints/dry-run',{proxyImplementation:reference,placeIds:ids}).then(r=>r.json()))
@@ -464,4 +464,146 @@ it('binds verified Place IDs and Python protocol profile to the approval',async(
  expect(commandCalls(upstream)).toHaveLength(0);
  expect(await a.trial('send',{...send,pythonProfile:'1.24.0'})).toMatchObject({apiStatus:'ACCEPTED'});
  expect(String(commandCalls(upstream)[0][0])).toContain('/python/1.24.0/api/1/vehicles/');
+});
+
+it('repeats in one comparison across Go wire formats and both Python profiles, retaining every result',async()=>{
+ const a=await session({TESLA_WAYPOINTS_REFERENCE_ENABLED:'true',TESLA_WAYPOINTS_FORMATS_ENABLED:'true',TESLA_WAYPOINTS_PYTHON_ENABLED:'true'});
+ const upstream=external((url,init)=>{
+  if(url.includes('/python/')&&url.endsWith('/capabilities')){
+   const sdk=url.includes('/1.25.0/')?'1.25.0':'1.24.0';
+   return proxyCapability(init,{build:'flowad-python-1',sdkCommit:'tesla-fleet-api@'+sdk+'@'+(sdk==='1.25.0'?'6.3.2':'6.3.0')+'@7.36.2'});
+  }
+  if(url.endsWith('/capabilities')){
+   const implementation=url.includes('/reference/')?'reference':'custom';
+   const build=url.includes('/trial/')?'flowad-vcp-'+implementation+'-format-1':
+    implementation==='reference'?'flowad-vcp-reference-1':'flowad-vcp-2';
+   return proxyCapability(init,{build});
+  }
+  if(url.includes('/command/'))return accepted();
+  if(url.includes('/v1/places/'))return json(place(new URL(url).pathname.split('/').at(-1)!));
+  return online();
+ });
+ const googleCalls=()=>upstream.mock.calls.filter(([url])=>String(url).includes('/v1/places/')).length;
+ for(const placeId of ids)await a.trial('verify',{placeId});
+ const consent={parked:true,acceptRouteReplacement:true};
+ const custom='FLOWAD_CUSTOM',reference='TESLA_HTTP_REFERENCE',python='TESLA_PYTHON_REFERENCE';
+ const baseline={navigation:'ACTIVE_ROUTE',firmware:'2026.44.25'};
+ const dry=await a.trial('dry-run',{placeIds:ids,proxyImplementation:custom,baseline}) as {
+  planId:string;comparisonId:string;dryRun:{approval:string}
+ };
+ type Result={planId:string;attempt:{attemptId:string}};
+ const first=await a.trial('send',{...consent,planId:dry.planId,approval:dry.dryRun.approval}) as Result;
+ expect(first).toMatchObject({apiStatus:'ACCEPTED',inFlight:false,awaitingObservation:true,attempt:{
+  planId:dry.planId,comparisonId:dry.comparisonId,requestedAt:expect.any(String),sentAt:expect.any(String)
+ }});
+ expect(first.attempt.attemptId).not.toBe(first.planId);
+ const repeat={...consent,baseline,comparisonId:dry.comparisonId,placeIds:ids,proxyImplementation:custom,
+  previousAttemptId:first.attempt.attemptId,requestId:crypto.randomUUID()};
+ expect(await a.trial('repeat',repeat)).toEqual({error:'WAYPOINTS_DUPLICATE_ACK_REQUIRED'});
+ const second=await a.trial('repeat',{...repeat,acknowledgeDuplicate:true}) as Result;
+ expect(second).toMatchObject({apiStatus:'ACCEPTED',attempt:{comparisonId:dry.comparisonId,attemptedCommands:1}});
+ expect(second.planId).not.toBe(first.planId);
+ expect(second.attempt.attemptId).not.toBe(first.attempt.attemptId);
+ expect(await a.trial('repeat',{...repeat,previousAttemptId:second.attempt.attemptId,acknowledgeDuplicate:true}))
+  .toEqual({error:'WAYPOINTS_ATTEMPT_CHANGED'});
+ expect(await a.trial('send',{...consent,planId:second.planId,approval:dry.dryRun.approval}))
+  .toEqual({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND'});
+ expect(googleCalls()).toBe(3);
+ const lease=await new Sessions(a.env).open(a.id);
+ lease.data.trialPlaces!.find(p=>p.id===ids[0])!.expires=now()-1;
+ await lease.save(true);
+ const observation={scenario:'ACTIVE_ROUTE',behaviors:['NO_CHANGE'],observedCount:null,observedOrder:'',
+  startActions:0,addActions:0,totalActions:0,softwareVersion:'2026.44.25',memo:'시험 메모'};
+ expect(await a.trial('report',{planId:second.planId,observation})).toMatchObject({observation,awaitingObservation:false});
+ let previous=second;
+ const runs=[
+  {proxyImplementation:reference,placeIds:ids},
+  {proxyImplementation:python,pythonProfile:'1.24.0',placeIds:ids},
+  {proxyImplementation:python,pythonProfile:'1.25.0',placeIds:ids},
+  {proxyImplementation:custom,experiment:{format:'RAW_COORDINATES',coordinates:[['37.5','127.1'],['35','128']]}},
+  {proxyImplementation:reference,experiment:{format:'RAW_ADDRESS',addresses:['공개 주소 A','공개 주소 B']}},
+  {proxyImplementation:reference,experiment:{format:'RAW_WAYPOINTS',waypoints:'공개 A,공개 B'}}
+ ];
+ for(const [i,selection] of runs.entries()){
+  previous=await a.trial('repeat',{...consent,...selection,baseline,comparisonId:dry.comparisonId,
+   previousAttemptId:previous.attempt.attemptId,requestId:crypto.randomUUID(),...(i?{acknowledgeDuplicate:true}:{})}) as Result;
+  expect(previous).toMatchObject({apiStatus:'ACCEPTED',attempt:{comparisonId:dry.comparisonId,
+   proxyImplementation:selection.proxyImplementation,...(selection.pythonProfile?{sdkVersion:selection.pythonProfile}:{})}});
+ }
+ expect(googleCalls()).toBe(4);
+ expect(commandCalls(upstream)).toHaveLength(8);
+ expect(commandCalls(upstream)[3][0]).toContain('/python/1.24.0/');
+ expect(commandCalls(upstream)[4][0]).toContain('/python/1.25.0/');
+ const history=await a.trial('status') as {attempts:{attemptId:string;comparisonId:string}[]};
+ expect(history.attempts).toHaveLength(8);
+ expect(new Set(history.attempts.map(p=>p.attemptId)).size).toBe(8);
+ expect(history.attempts.every(p=>p.comparisonId===dry.comparisonId)).toBe(true);
+ expect(await a.trial('attempt-detail',{attemptId:second.attempt.attemptId})).toMatchObject({
+  requestBody:{waypoints:ids.map(id=>'refId:'+id).join(',')},observation
+ });
+ expect(await a.trial('attempt-detail',{attemptId:previous.attempt.attemptId})).toMatchObject({
+  requestBody:{waypoints:'공개 A,공개 B'}
+ });
+});
+
+it('blocks concurrent repeats and asks for explicit review after an unknown outcome',async()=>{
+ let signal!:()=>void,release!:()=>void,calls=0;
+ const entered=new Promise<void>(resolve=>{signal=resolve;}),wait=new Promise<void>(resolve=>{release=resolve;});
+ const upstream=setupUpstream(async()=>{
+  if(++calls===1)return json({signedCommandAttempted:true,teslaHttpStatus:503},503);
+  signal();await wait;return accepted();
+ });
+ const a=await prepared();
+ const first=await a.send() as {attempt:{attemptId:string}};
+ expect(first).toMatchObject({apiStatus:'RESULT_UNKNOWN',inFlight:false,awaitingObservation:true});
+ const input={placeIds:ids,previousAttemptId:first.attempt.attemptId,requestId:crypto.randomUUID(),
+  parked:true,acceptRouteReplacement:true};
+ expect(await a.trial('repeat',input)).toEqual({error:'WAYPOINTS_DUPLICATE_ACK_REQUIRED'});
+ const second=a.trial('repeat',{...input,acknowledgeDuplicate:true});
+ try{
+  await entered;
+  expect(await a.trial('repeat',{...input,acknowledgeDuplicate:true,requestId:crypto.randomUUID()})).toEqual({error:'SESSION_BUSY'});
+ }finally{release();}
+ expect(await second).toMatchObject({apiStatus:'ACCEPTED',attemptedCommands:1});
+ expect(commandCalls(upstream)).toHaveLength(2);
+});
+
+it('rechecks the proxy, online state and key after failed attempts without automatically sending',async()=>{
+ setupUpstream();
+ const a=await prepared();
+ let proxyDown=false,asleep=true,keyMissing=true;
+ const upstream=external((url,init)=>{
+  if(url===proxyOrigin+'/capabilities')return proxyDown?json({},503):proxyCapability(init,{keyStatus:keyMissing?'PROXY_KEY_MISSING':'READY'});
+  if(url.includes('/command/'))return accepted();
+  return asleep?json({response:{state:'asleep'}}):online();
+ });
+ keyMissing=false;
+ let latest=await a.send() as {attempt:{attemptId:string}};
+ expect(latest).toMatchObject({error:'OFFLINE_OR_ASLEEP',attemptedCommands:0});
+ const repeat=()=>a.trial('repeat',{placeIds:ids,previousAttemptId:latest.attempt.attemptId,
+  requestId:crypto.randomUUID(),parked:true,acceptRouteReplacement:true}) as Promise<typeof latest>;
+ asleep=false;proxyDown=true;
+ latest=await repeat();
+ expect(latest).toMatchObject({error:'PROXY_UNAVAILABLE',attemptedCommands:0});
+ proxyDown=false;keyMissing=true;
+ latest=await repeat();
+ expect(latest).toMatchObject({error:'PROXY_KEY_MISSING',attemptedCommands:0});
+ expect(commandCalls(upstream)).toHaveLength(0);
+ keyMissing=false;
+ expect(await repeat()).toMatchObject({apiStatus:'ACCEPTED',attemptedCommands:1});
+ expect(commandCalls(upstream)).toHaveLength(1);
+});
+
+it.each(['NOT_SENT','SENDING'] as const)('recovers interrupted repeat state %s without a vehicle call',async state=>{
+ const upstream=setupUpstream();
+ const a=await prepared();
+ const lease=await new Sessions(a.env).open(a.id);
+ const plan=lease.data.plan!;
+ const attemptId=crypto.randomUUID(),requestId=crypto.randomUUID();
+ plan.status=state;plan.pending=state==='SENDING';plan.attempted=state==='SENDING'?1:0;
+ Object.assign(plan.waypointsTrial!,{attemptId,requestId});
+ await lease.save(true);
+ expect(await a.trial('status')).toMatchObject({plan:{inFlight:false,apiStatus:state==='SENDING'?'RESULT_UNKNOWN':'API_ERROR',
+  attempt:{attemptId}},attempts:[{attemptId}]});
+ expect(commandCalls(upstream)).toHaveLength(0);
 });

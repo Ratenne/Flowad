@@ -12,3 +12,4 @@
 !simulator_python.py
 !python-*.lock
 !formats.go
+!simulator_hosted.sh

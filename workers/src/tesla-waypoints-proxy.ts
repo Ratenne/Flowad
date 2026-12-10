@@ -2,7 +2,7 @@ import {z} from 'zod';
 import type {Env} from './types';
 import {bytes,Failure,from64,hash,httpJson,httpsBase,nonce,now,url64} from './utils';
 
-import {liveTeslaConfiguration,teslaUpstream,virtualAccess,virtualVin,type TeslaConfiguration} from './tesla-config';
+import {liveTeslaConfiguration,teslaRequestHeaders,teslaUpstream,virtualAccess,virtualVin,type TeslaConfiguration} from './tesla-config';
 
 export const signedWaypointsTransport='SIGNED_WAYPOINTS_PROXY';
 const command='navigation_waypoints_request';
@@ -55,7 +55,7 @@ export async function probeWaypointsProxy(env:Env,config=liveTeslaConfiguration(
  try{
   const headers=await signedHeaders(key,'GET',path,'','','',requestNonce);
   if(fault==='bad-proxy-hmac')headers['X-Flowad-Signature']='A'.repeat(43);
-  const probe=()=>httpJson(origin+path,{headers},config.capabilityTimeoutMs,{maxBytes:3000});
+  const probe=()=>httpJson(origin+(config.gatewayProxyPath??'')+path,teslaRequestHeaders(config,{headers}),config.capabilityTimeoutMs,{maxBytes:3000});
   request=await probe();
   if(fault==='proxy-replay'&&request.status===200)request=await probe();
  }catch{throw new Failure('PROXY_UNAVAILABLE',503);}
@@ -90,7 +90,7 @@ export async function postSignedWaypoints(proxy:ReadyProxy,vehiclePath:string,bo
     (!simulator&&!proxy.config.allowRealVehicleCommands))throw new Failure('INVALID_DESTINATION');
  const path=(proxy.config.proxyPathPrefix??'')+vehiclePath+'/command/'+command,text=JSON.stringify(body);
  let response;
- try{response=await httpJson(proxy.origin+path,{method:'POST',headers:await signedHeaders(proxy.key,'POST',path,proxy.instance,text,'Bearer '+token,nonce()),body:text},proxy.config.commandTimeoutMs,{maxBytes:4000});}
+ try{response=await httpJson(proxy.origin+(proxy.config.gatewayProxyPath??'')+path,teslaRequestHeaders(proxy.config,{method:'POST',headers:await signedHeaders(proxy.key,'POST',path,proxy.instance,text,'Bearer '+token,nonce()),body:text}),proxy.config.commandTimeoutMs,{maxBytes:4000});}
  catch(error){throw new Failure(error instanceof Failure&&error.code==='UPSTREAM_TIMEOUT'?'COMMAND_TIMEOUT':'COMMAND_RESULT_UNKNOWN');}
  const parsed=replySchema.safeParse(response.data);
  if(parsed.success){

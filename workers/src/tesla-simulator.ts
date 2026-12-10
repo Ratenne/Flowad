@@ -5,7 +5,7 @@ import {getCookie,setCookie} from 'hono/cookie';
 import {z} from 'zod';
 import {Sessions,quota,type Lease} from './repository';
 import {TeslaClient,acceptTokens} from './tesla-client';
-import {simulatorTeslaConfiguration,teslaUpstream,virtualAccess,virtualRefresh,virtualVin,waypointProxyVariant,type TeslaConfiguration} from './tesla-config';
+import {simulatorTeslaConfiguration,teslaRequestHeaders,teslaUpstream,virtualAccess,virtualRefresh,virtualVin,waypointProxyVariant,type TeslaConfiguration} from './tesla-config';
 import {probeWaypointsProxy,proxyConfigurationIssue} from './tesla-waypoints-proxy';
 import type {Bindings,Env,WaypointsCommandDiagnostics} from './types';
 import {Failure,from64,hash,httpJson,now} from './utils';
@@ -74,7 +74,7 @@ async function isolatedEnvironment(env:Env){
 
 type Isolated=Awaited<ReturnType<typeof isolatedEnvironment>>;
 function fleet(ctx:Isolated,path:string,init:RequestInit={},timeout=ctx.config.fleetRequestTimeoutMs){
- return httpJson(teslaUpstream(ctx.config,ctx.config.fleetApiOrigin+path),init,timeout,{maxBytes:16000});
+ return httpJson(teslaUpstream(ctx.config,ctx.config.fleetApiOrigin+path),teslaRequestHeaders(ctx.config,init),timeout,{maxBytes:16000});
 }
 function accessClient(ctx:Isolated,lease:Pick<Lease,'data'|'save'>){return new TeslaClient(ctx.env,lease,ctx.config);}
 function validVirtualTokens(data:Lease['data']){
@@ -171,7 +171,7 @@ function implementationConfig(ctx:Isolated,env:Env,input:Command){
 simulatorApi.get('/status',async c=>{
  const ctx=await isolatedEnvironment(c.env);
  return c.json({environment:'SIMULATOR',connected:!!getCookie(c,cookie),sdkCommit:ctx.config.expectedSdkCommit,pythonVersion:ctx.config.expectedPythonSdkVersion,pythonProfiles:ctx.config.pythonSDKVersions,
-  implementations:{custom:true,'tesla-http':!!c.env.TESLA_SIMULATOR_REFERENCE_ORIGIN,maps2tesla:!!c.env.TESLA_SIMULATOR_PYTHON_ORIGIN}});
+  implementations:{custom:true,'tesla-http':!!(ctx.config.gateway||c.env.TESLA_SIMULATOR_REFERENCE_ORIGIN),maps2tesla:!!(ctx.config.gateway||c.env.TESLA_SIMULATOR_PYTHON_ORIGIN)}});
 });
 
 simulatorApi.post('/connect',async c=>{
@@ -180,7 +180,7 @@ simulatorApi.post('/connect',async c=>{
  const {code}=z.object({code:z.string().min(1).max(256)}).strict().parse(await c.req.json());
  if(!await accessCodeMatches(code,ctx.access))throw new Failure('ACCESS_DENIED',403);
  const redirect=ctx.config.oauthRedirectUri??new URL((c.env.API_PREFIX??'')+'/tesla-simulator/',c.req.url).href;
- const grant=await fleet(ctx,new URL(ctx.config.oauthAuthorizationUrl).pathname,{method:'POST',
+ const grant=await fleet(ctx,ctx.config.oauthAuthorizationUrl.slice(ctx.config.fleetApiOrigin.length),{method:'POST',
   headers:{'X-Flowad-Simulator':ctx.secret,'Content-Type':'application/json'},body:JSON.stringify({redirect_uri:redirect})});
  if(grant.status!==200)throw new Failure('SIMULATOR_AUTH_UNAVAILABLE',503);
  const authorization=z.object({code:z.string().regex(/^sim-code-[A-Za-z0-9_-]{43}$/)}).parse(grant.data);

@@ -324,6 +324,13 @@ func main() {
 	if configErr != nil {
 		log.Fatal(configErr)
 	}
+	if len(os.Args) == 2 && os.Args[1] == "gateway" {
+		if !config.SimulatorEnabled {
+			log.Fatal("gateway requires SIMULATOR")
+		}
+		runSimulatorGateway(port)
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "fleet" {
 		if !config.SimulatorEnabled {
 			log.Fatal("Fleet simulator requires SIMULATOR")
@@ -382,7 +389,7 @@ func main() {
 			}
 		}
 	}
-	server := &http.Server{Addr: ":" + port, Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second,
+	server := &http.Server{Addr: simulatorListenAddress(port, config), Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second,
 		WriteTimeout: 27 * time.Second, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0)}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

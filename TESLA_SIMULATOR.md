@@ -124,6 +124,12 @@ Custom Go는 기본 명령으로, Tesla HTTP Reference는 `reference`로, 가상
 - Tesla SDK 원본 HEAD `b579311`과 고정 fork는 Apache-2.0이다. `internal/authentication`의 서명 테스트와 `internal/dispatcher/dispatcher_test.go`의 세션 응답 모델을 대조했고, 고정 fork의 `pkg/vehicle/navigation.go`와 `pkg/proxy/command.go`에 WAYPOINTS 처리 분기가 있다. [고정 Go SDK](https://github.com/matthieu6010/vehicle-command/tree/281b3a70caaef258e2f7dfe0136a2a192b8cb017)
 - `phantom-fleet`의 `d9ff840`은 GPL-3.0이며 Fleet Telemetry 연결과 모의 데이터 전송에 초점이 있다. 본 작업의 VCP WAYPOINTS 검증기로 채택하지 않았다. [Phantom Fleet](https://github.com/patrickdemers6/phantom-fleet/tree/d9ff840a17eb21294f4ab08c973ac943dfb39320)
 
+## 호스팅된 시뮬레이터 게이트웨이
+
+별도 Render Docker 서비스를 만들고 루트 디렉터리를 `deploy/tesla-waypoints-proxy`, 빌드 변수 `FLOWAD_RUNTIME`을 `simulator-hosted`, 상태 확인 경로를 `/readyz`로 설정한다. 키와 비밀값은 `flowad-simulator.env` Secret File에 입력한다. 이 파일에는 `TESLA_SIMULATOR_KEY_B64`, `TESLA_SIMULATOR_KEY_SHA256`, `TESLA_SIMULATOR_PAIRED_PUBLIC_KEY`, `TESLA_SIMULATOR_PROXY_SECRET`, `TESLA_SIMULATOR_FLEET_SECRET`, `TESLA_SIMULATOR_GATEWAY_SECRET`이 필요하다. 키는 기존 생성 스크립트가 만든 시뮬레이터 PEM을 Base64로 인코딩한 값이다.
+
+Render 서비스의 공개 HTTPS 주소를 Worker의 `TESLA_SIMULATOR_GATEWAY_ORIGIN`과 `TESLA_SIMULATOR_ALLOWED_ORIGINS`에 지정한다. Worker에 같은 `TESLA_SIMULATOR_GATEWAY_SECRET`를 등록하고 기존 SIMULATOR D1, 액세스 코드, 암호화·프록시·Fleet Secrets를 연결한다. 게이트웨이 주소를 사용할 때 네 개의 개별 SIMULATOR origin 변수는 비워 둔다. 한 서비스 안의 네 백엔드는 루프백에만 수신하며 게이트웨이가 고정 경로를 인증해 전달한다. Render Free가 유휴 상태에서 깨어나는 첫 로그인 요청에는 최대 65초까지 기다린다.
+
 ## 배포, 비용, 롤백
 
 원격 경로는 `https://ravirgo.com/flowad/tesla-simulator/`이며 시뮬레이터 바인딩과 서버가 설정되기 전 Worker는 `SIMULATOR_NOT_CONFIGURED`를 반환한다. 실제 적용에는 별도 D1 생성과 마이그레이션, Simulator Secrets, HTTPS 공개 진입점, Go/Python/Fleet의 전용 네트워크, 운영 경로의 TLS 및 상태 확인이 필요하다. 원격 주소는 Worker의 전용 허용 목록과 운영 프록시의 주소 비교를 통과해야 한다. Go/Python은 내부 Fleet에만 연결한다. 원격에서는 개별 서비스의 외부 Fleet 연결을 허용하지 않는 격리 네트워크 구성이 필요하다.

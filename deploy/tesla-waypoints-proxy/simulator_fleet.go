@@ -435,6 +435,6 @@ func runFakeFleet(port string, c configuration) {
 		log.Fatal("configure simulator Fleet secret and paired public key")
 	}
 	service := &fakeFleet{secret: secret, key: raw, audience: c.OAuthAudience, codes: make(map[string]fakeGrant)}
-	server := http.Server{Addr: ":" + port, Handler: service, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}
+	server := http.Server{Addr: simulatorListenAddress(port, c), Handler: service, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}
 	log.Fatal(server.ListenAndServe())
 }

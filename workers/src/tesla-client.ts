@@ -3,7 +3,7 @@ import type { Env, Session, WaypointsCommandDiagnostics } from './types';
 import {postSignedWaypoints,probeWaypointsProxy} from './tesla-waypoints-proxy';
 import type { Lease } from './repository';
 import { Failure, httpJson, httpsBase, now } from './utils';
-import {liveTeslaConfiguration,teslaUpstream,virtualAccess,virtualRefresh,virtualVin,type TeslaConfiguration} from './tesla-config';
+import {liveTeslaConfiguration,teslaRequestHeaders,teslaUpstream,virtualAccess,virtualRefresh,virtualVin,type TeslaConfiguration} from './tesla-config';
 const tokens=z.object({access_token:z.string().min(1),refresh_token:z.string().min(1),expires_in:z.number().int().positive(),scope:z.string().optional()});
 export type TokenResponse=z.infer<typeof tokens>;
 export interface CommandDiagnostics {httpStatus:number;result:boolean|null;reason:string|null}
@@ -132,7 +132,7 @@ export class TeslaClient {
   }
   private async request(url: string, init: RequestInit, command=false, observe?:(data:CommandDiagnostics)=>void, refreshExchange=false,tokenExchange=false): Promise<unknown> {
     try {
-      const r=await httpJson(teslaUpstream(this.config,url),init,tokenExchange?this.config.tokenRequestTimeoutMs:this.config.fleetRequestTimeoutMs),status=r.status,path=new URL(url).pathname;
+      const r=await httpJson(teslaUpstream(this.config,url),teslaRequestHeaders(this.config,init),tokenExchange?this.config.tokenRequestTimeoutMs:this.config.fleetRequestTimeoutMs),status=r.status,path=new URL(url).pathname;
       if(observe)observe(commandDiagnostics(status,r.data));
       if(this.env.SAFE_UPSTREAM_DIAGNOSTICS==='true'){
         // Status-only audit. Never log URL (VIN), query, body, code or tokens.

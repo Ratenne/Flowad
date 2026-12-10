@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import entry from '../src/index';
-import {liveTesla,simulatorTeslaConfiguration,teslaUpstream} from '../src/tesla-config';
+import {liveTesla,simulatorTeslaConfiguration,teslaUpstream,waypointProxyVariant} from '../src/tesla-config';
 import {TeslaClient} from '../src/tesla-client';
 import {config,external,json} from './helpers';
 import {httpJson} from '../src/utils';
@@ -42,4 +42,24 @@ describe('Tesla simulator isolation',()=>{
   expect((await httpJson(teslaUpstream(simulator,simulator.fleetApiOrigin+'/api/1/vehicles'))).status).toBe(307);
   expect(upstream).toHaveBeenCalledTimes(1);
  });
+ it('pins hosted calls to an authenticated HTTPS gateway without sharing it with LIVE',async()=>{
+  const origin='https://simulator.example';
+  const env=config({TESLA_SIMULATOR_GATEWAY_ORIGIN:origin,TESLA_SIMULATOR_ALLOWED_ORIGINS:origin,
+   TESLA_SIMULATOR_GATEWAY_SECRET:'a'.repeat(43)});
+  const sim=simulatorTeslaConfiguration(env);
+  expect(waypointProxyVariant(env,sim,'maps2tesla','1.24.0',false)).toMatchObject({gatewayProxyPath:'/maps2tesla',proxyPathPrefix:'/python/1.24.0'});
+  expect(()=>simulatorTeslaConfiguration({...env,TESLA_COMMAND_PROXY_URL:origin})).toThrow();
+  expect(()=>simulatorTeslaConfiguration({...env,TESLA_SIMULATOR_GATEWAY_SECRET:undefined})).toThrow();
+  const upstream=external((url,init)=>{
+   expect(url).toBe(origin+'/fleet/api/1/vehicles');
+   expect(new Headers(init?.headers).get('X-Flowad-Simulator-Gateway')).toBe('a'.repeat(43));
+   expect(init?.redirect).toBe('manual');
+   return json({response:[]});
+  });
+  const data={csrf:'test',vehicles:{},tokens:{access:'sim-access-'+'a'.repeat(43),refresh:'sim-refresh-'+'a'.repeat(43),expires:Number.MAX_SAFE_INTEGER}};
+  const client=new TeslaClient(env,{data,save:async()=>{}},sim);
+  expect(await client.get('/api/1/vehicles')).toEqual({response:[]});
+  expect(upstream).toHaveBeenCalledTimes(1);
+ });
+
 });

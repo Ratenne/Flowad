@@ -126,13 +126,15 @@ Custom Go는 기본 명령으로, Tesla HTTP Reference는 `reference`로, 가상
 
 ## 호스팅된 시뮬레이터 게이트웨이
 
+운영 [시뮬레이터 화면](https://ravirgo.com/flowad/tesla-simulator/)은 Render Singapore Free의 `flowad-tesla-simulator` 서비스와 시뮬레이터 전용 Cloudflare D1을 사용한다. 운영 접근 코드는 로컬 Compose에 쓰는 코드와 별도로 발급한다. Worker의 활성화 플래그와 공개키 지문은 Cloudflare 환경 설정에서 관리한다.
+
 별도 Render Docker 서비스를 만들고 루트 디렉터리를 `deploy/tesla-waypoints-proxy`, 빌드 변수 `FLOWAD_RUNTIME`을 `simulator-hosted`, 상태 확인 경로를 `/readyz`로 설정한다. 키와 비밀값은 `flowad-simulator.env` Secret File에 입력한다. 이 파일에는 `TESLA_SIMULATOR_KEY_B64`, `TESLA_SIMULATOR_KEY_SHA256`, `TESLA_SIMULATOR_PAIRED_PUBLIC_KEY`, `TESLA_SIMULATOR_PROXY_SECRET`, `TESLA_SIMULATOR_FLEET_SECRET`, `TESLA_SIMULATOR_GATEWAY_SECRET`이 필요하다. 키는 기존 생성 스크립트가 만든 시뮬레이터 PEM을 Base64로 인코딩한 값이다.
 
 Render 서비스의 공개 HTTPS 주소를 Worker의 `TESLA_SIMULATOR_GATEWAY_ORIGIN`과 `TESLA_SIMULATOR_ALLOWED_ORIGINS`에 지정한다. Worker에 같은 `TESLA_SIMULATOR_GATEWAY_SECRET`를 등록하고 기존 SIMULATOR D1, 액세스 코드, 암호화·프록시·Fleet Secrets를 연결한다. 게이트웨이 주소를 사용할 때 네 개의 개별 SIMULATOR origin 변수는 비워 둔다. 한 서비스 안의 네 백엔드는 루프백에만 수신하며 게이트웨이가 고정 경로를 인증해 전달한다. Render Free가 유휴 상태에서 깨어나는 첫 로그인 요청에는 최대 65초까지 기다린다.
 
 ## 배포, 비용, 롤백
 
-원격 경로는 `https://ravirgo.com/flowad/tesla-simulator/`이며 시뮬레이터 바인딩과 서버가 설정되기 전 Worker는 `SIMULATOR_NOT_CONFIGURED`를 반환한다. 실제 적용에는 별도 D1 생성과 마이그레이션, Simulator Secrets, HTTPS 공개 진입점, Go/Python/Fleet의 전용 네트워크, 운영 경로의 TLS 및 상태 확인이 필요하다. 원격 주소는 Worker의 전용 허용 목록과 운영 프록시의 주소 비교를 통과해야 한다. Go/Python은 내부 Fleet에만 연결한다. 원격에서는 개별 서비스의 외부 Fleet 연결을 허용하지 않는 격리 네트워크 구성이 필요하다.
+원격 경로는 `https://ravirgo.com/flowad/tesla-simulator/`이며 시뮬레이터 바인딩과 서버가 설정되기 전 Worker는 `SIMULATOR_NOT_CONFIGURED`를 반환한다. 실제 적용에는 별도 D1 생성과 마이그레이션, Simulator Secrets, HTTPS 공개 진입점, Go/Python/Fleet의 전용 네트워크, 운영 경로의 TLS 및 상태 확인이 필요하다. 원격 주소는 Worker의 전용 허용 목록과 운영 프록시의 주소 비교를 통과해야 한다. 호스팅된 Go/Python 어댑터는 루프백의 가상 Fleet에만 연결한다.
 
 Cloudflare Workers Free의 공식 한도는 하루 100,000건, 요청당 CPU 10ms, 메모리 128MB, 하위 요청 50건이다. 대기 시간과 CPU 시간은 별도로 계산된다. 로컬 Wrangler 프로세스 메모리는 Cloudflare isolate 메모리 계측과 다르다. Render Free는 15분 유휴 시 절전하고 일반적으로 복귀에 약 1분이 걸리므로 Capability 6.5초 내 복귀를 보장할 수 없다. 월 750시간을 워크스페이스에서 공유한다. 승인 없는 과금이나 Keep Alive 없이 원격 무료 호스팅의 적합성은 별도 검증이 필요하다. [Cloudflare 한도](https://developers.cloudflare.com/workers/platform/limits/) · [Render 무료 서비스](https://render.com/docs/free)
 

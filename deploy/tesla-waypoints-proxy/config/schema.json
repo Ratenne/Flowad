@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "environment",
+    "fleetApiOrigin",
+    "oauthAuthorizationUrl",
+    "oauthTokenUrl",
+    "oauthAudience",
+    "oauthRedirectUri",
+    "commandProxyOrigin",
+    "waypointsProxyOrigin",
+    "expectedProxyBuild",
+    "expectedSdkCommit",
+    "expectedPublicKeyFingerprint",
+    "capabilityTimeoutMs",
+    "commandTimeoutMs",
+    "fleetRequestTimeoutMs",
+    "tokenRequestTimeoutMs",
+    "vcpRequestTimeoutMs",
+    "vcpCommandTimeoutMs",
+    "tlsHandshakeTimeoutMs",
+    "allowRealVehicleCommands",
+    "allowTeslaUpstream",
+    "simulatorEnabled",
+    "allowedUpstreamOrigins",
+    "expectedReferenceBuild",
+    "expectedPythonBuild",
+    "expectedPythonSdkVersion"
+  ],
+  "properties": {
+    "environment": {
+      "enum": [
+        "LIVE",
+        "SIMULATOR"
+      ]
+    },
+    "fleetApiOrigin": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uri"
+    },
+    "oauthAuthorizationUrl": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uri"
+    },
+    "oauthTokenUrl": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uri"
+    },
+    "oauthAudience": {
+      "type": "string"
+    },
+    "oauthRedirectUri": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uri"
+    },
+    "commandProxyOrigin": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uri"
+    },
+    "waypointsProxyOrigin": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uri"
+    },
+    "expectedProxyBuild": {
+      "type": "string"
+    },
+    "expectedSdkCommit": {
+      "type": "string"
+    },
+    "expectedPublicKeyFingerprint": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[a-fA-F0-9]{64}$"
+    },
+    "capabilityTimeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60000
+    },
+    "commandTimeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60000
+    },
+    "fleetRequestTimeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60000
+    },
+    "tokenRequestTimeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60000
+    },
+    "vcpRequestTimeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60000
+    },
+    "vcpCommandTimeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60000
+    },
+    "tlsHandshakeTimeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60000
+    },
+    "allowRealVehicleCommands": {
+      "type": "boolean"
+    },
+    "allowTeslaUpstream": {
+      "type": "boolean"
+    },
+    "simulatorEnabled": {
+      "type": "boolean"
+    },
+    "allowedUpstreamOrigins": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "format": "uri"
+      }
+    },
+    "expectedReferenceBuild": {
+      "type": "string"
+    },
+    "expectedPythonBuild": {
+      "type": "string"
+    },
+    "expectedPythonSdkVersion": {
+      "type": "string"
+    }
+  }
+}

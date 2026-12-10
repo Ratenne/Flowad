@@ -1,0 +1,56 @@
+name: Tesla Simulator regression
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/tesla-simulator-test.yml"
+      - "deploy/tesla-simulator/**"
+      - "deploy/tesla-waypoints-proxy/**"
+      - "dist/tesla-simulator/**"
+      - "scripts/*tesla*"
+      - "workers/**"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: workers/package-lock.json
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: deploy/tesla-waypoints-proxy/go.sum
+      - name: Worker and frontend regression
+        working-directory: workers
+        run: npm ci && npm run check:ci
+      - name: Go proxy and independent VCP verifier
+        working-directory: deploy/tesla-waypoints-proxy
+        run: go test -race ./...
+      - name: Start the isolated simulator stack
+        run: |
+          node scripts/setup-tesla-simulator.mjs
+          docker compose --env-file .tesla-simulator-local/settings.env -f deploy/tesla-simulator/compose.yaml up -d --build
+      - name: Check simulator network isolation
+        run: |
+          test "$(docker network inspect flowad-tesla-simulator_sandbox --format '{{.Internal}}')" = true
+          for service in worker tesla-fleet tesla-proxy tesla-reference tesla-python; do
+            container="flowad-tesla-simulator-${service}-1"
+            test "$(docker inspect --format '{{range $name, $net := .NetworkSettings.Networks}}{{$name}}{{end}}' "$container")" = flowad-tesla-simulator_sandbox
+          done
+          docker exec flowad-tesla-simulator-worker-1 node -e "const r=require('fs').readFileSync('/proc/net/route','utf8'); if(r.split('\n').slice(1).some(l=>l.split(/\s+/)[1]==='00000000'))process.exit(1)"
+      - name: Worker to Fleet end-to-end
+        run: node scripts/test-tesla-simulator.mjs
+      - name: Stop simulator containers
+        if: always()
+        run: |
+          if test -f .tesla-simulator-local/settings.env; then
+            docker compose --env-file .tesla-simulator-local/settings.env -f deploy/tesla-simulator/compose.yaml down -v
+          fi

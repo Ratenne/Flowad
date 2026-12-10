@@ -1,9 +1,10 @@
+import {liveTeslaConfiguration} from './tesla-config';
 import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { z } from 'zod';
 import type { Bindings, Env, Plan, Route, Session } from './types';
 import { Sessions, type Lease, quota, sessionLifetime } from './repository';
-import { AUDIENCE, acceptTokens, configured, hasScope, TeslaClient } from './tesla-client';
+import { acceptTokens, configured, hasScope, TeslaClient } from './tesla-client';
 import { coordinate, Failure, hash, nonce, now, round } from './utils';
 import { destination } from './routing';
 import {selectedRequest,vehicleConditions,prepareSelected,verifySelection} from './selected-route';
@@ -49,7 +50,7 @@ function outcome(p: Plan){
     ...(p.mode!=='MULTI_STOP'&&p.destinationBeforeSend==='MATCHED'?{destinationAlreadyActive:true}:{}),...multiNavigationOutcome(p)};
 }
 async function body<T extends z.ZodType>(c: Context,schema:T):Promise<z.infer<T>> {let raw:unknown;try{raw=await c.req.json();}catch{throw new Failure('INVALID_REQUEST');}const r=schema.safeParse(raw);if(!r.success)throw new Failure('INVALID_REQUEST');return r.data;}
-function callbackUri(e: Env){if(!configured(e))throw new Failure('NOT_CONFIGURED',503);let u:URL;try{u=new URL(e.TESLA_REDIRECT_URI!);}catch{throw new Failure('NOT_CONFIGURED',503);}if(u.protocol!=='https:'||u.username||u.password||u.search||u.hash||u.pathname!==`${e.API_PREFIX??''}/api/tesla/callback`)throw new Failure('NOT_CONFIGURED',503);return u.href;}
+function callbackUri(e: Env){if(!configured(e))throw new Failure('NOT_CONFIGURED',503);let u:URL;try{u=new URL(liveTeslaConfiguration(e).oauthRedirectUri!);}catch{throw new Failure('NOT_CONFIGURED',503);}if(u.protocol!=='https:'||u.username||u.password||u.search||u.hash||u.pathname!==`${e.API_PREFIX??''}/api/tesla/callback`)throw new Failure('NOT_CONFIGURED',503);return u.href;}
 const workInput=z.object({selectionToken:z.string().min(1).max(65536),name:z.string().min(1).max(300),intent:z.enum(['details','transfer']),km:z.number().nonnegative().max(5000),minutes:z.number().nonnegative().max(1440)}).strict();
 async function refreshConnection(c:Context,l:Lease){
   if(!l.data.tokens||!configured(c.env))return;
@@ -131,7 +132,7 @@ tesla.post('/authorize',async c=>{
   // replaces the general session cookie while the user is on Tesla's site.
   setCookie(c,oauthCookie,getCookie(c,cookie)!,{secure:true,httpOnly:true,sameSite:'Lax',path:'/',maxAge:300});
   const q=new URLSearchParams({response_type:'code',client_id:c.env.TESLA_CLIENT_ID!,redirect_uri:uri,scope:'openid offline_access vehicle_device_data'+(s.requestedLocation?' vehicle_location':'')+(s.requestedCommands?' vehicle_cmds':''),state,prompt_missing_scopes:'true',require_requested_scopes:String(s.requestedCommands||s.requestedLocation)});
-  return c.json({url:`https://auth.tesla.com/oauth2/v3/authorize?${q}`});
+  return c.json({url:`${liveTeslaConfiguration(c.env).oauthAuthorizationUrl}?${q}`});
 });
 tesla.get('/callback',async c=>{
   const l=lease(c),s=l.data,state=c.req.query('state');
@@ -140,7 +141,7 @@ tesla.get('/callback',async c=>{
   await l.consumeState(state);delete s.state;await l.save();
   deleteCookie(c,oauthCookie,{path:'/',secure:true});
   const code=c.req.query('code');if(c.req.query('error')||!code||code.length>4096)throw new Failure('AUTHORIZATION_DENIED');
-  const data=await new TeslaClient(c.env,l).token({grant_type:'authorization_code',client_id:c.env.TESLA_CLIENT_ID!,client_secret:c.env.TESLA_CLIENT_SECRET!,redirect_uri:uri,audience:AUDIENCE,code});
+  const data=await new TeslaClient(c.env,l).token({grant_type:'authorization_code',client_id:c.env.TESLA_CLIENT_ID!,client_secret:c.env.TESLA_CLIENT_SECRET!,redirect_uri:uri,audience:liveTeslaConfiguration(c.env).oauthAudience,code});
   const t=acceptTokens(s,data);
   s.commands=t.scope===undefined?!!s.requestedCommands:hasScope(t,'vehicle_cmds');
   s.locationGranted=t.scope===undefined?!!s.requestedLocation:hasScope(t,'vehicle_location');

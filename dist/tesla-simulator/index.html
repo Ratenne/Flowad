@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Tesla Simulator · Flowad</title>
+  <link rel="stylesheet" href="./simulator.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="identity"><a href="../">Flowad</a><span class="environment">SIMULATOR</span></div>
+    <div class="telemetry" id="telemetry" hidden>
+      <span id="vehicle-name"></span><span id="connection"></span><span id="charge-level"></span>
+      <span id="active-proxy"></span><code id="sdk"></code>
+    </div>
+  </header>
+  <main>
+    <div class="page-heading">
+      <h1>Tesla Simulator</h1>
+      <p>가상 차량에서 WAYPOINTS 명령과 방문 순서를 검증합니다.</p>
+    </div>
+    <p id="status" class="status" role="status">시뮬레이터 연결을 확인하고 있습니다.</p>
+    <form id="connect" class="access-panel" hidden>
+      <label for="access">테스트 접근 코드</label>
+      <input id="access" type="password" maxlength="256" autocomplete="off" required>
+      <button class="primary">가상 차량 연결</button>
+    </form>
+    <div id="cockpit" hidden>
+      <div class="overview">
+        <aside class="vehicle-panel" aria-labelledby="vehicle-heading">
+          <h2 id="vehicle-heading">가상 차량</h2>
+          <label for="vehicle">차량 선택</label>
+          <select id="vehicle"></select>
+          <div class="vehicle-drawing" aria-label="가상 차량 상단 도식" role="img">
+            <svg viewBox="0 0 160 92" aria-hidden="true">
+              <path class="tires" d="M37 24v-6h21v6m46 0v-6h21v6M37 68v6h21v-6m46 0v6h21v-6"/>
+              <path class="chassis" d="M19 37c3-13 19-15 37-15h51c19 0 34 6 36 17v14c-2 11-17 17-36 17H56c-18 0-34-2-37-15z"/>
+              <path class="cabin" d="M57 29h39l16 10v14L96 63H57L44 54V38z"/>
+              <path class="glass" d="M57 29l8 12v10l-8 12m39-34-7 12v10l7 12M65 41h24m-24 10h24"/>
+              <path class="lights" d="M133 31l5 7m-5 23 5-7"/>
+            </svg>
+            <span>주차 상태</span>
+          </div>
+          <form id="controls">
+            <div class="fields">
+              <label>연결 상태<select name="state"><option value="online">Online</option><option value="offline">Offline</option><option value="asleep">Asleep</option></select></label>
+              <label>배터리 (%)<input name="battery" type="number" min="0" max="100" required></label>
+              <label>예상 주행거리 (km)<input name="rangeKm" type="number" min="0" max="1000" step="any" required></label>
+              <label>위도<input name="latitude" type="number" min="-90" max="90" step="any" required></label>
+              <label>경도<input name="longitude" type="number" min="-180" max="180" step="any" required></label>
+            </div>
+            <div class="switches">
+              <label><input name="paired" type="checkbox"> 가상키 페어링</label>
+              <label><input name="charging" type="checkbox"> 충전 중</label>
+            </div>
+            <label>Fleet 장애 시나리오
+              <select id="scenario" name="scenario">
+                <option value="normal">정상</option><option value="token-expired">토큰 만료</option>
+                <option value="refresh-transient">갱신 일시 오류</option><option value="refresh-rejected">갱신 거부</option>
+                <option value="401">HTTP 401</option><option value="403">HTTP 403</option><option value="429">HTTP 429</option>
+                <option value="500">HTTP 500</option><option value="503">HTTP 503</option><option value="timeout">타임아웃</option>
+                <option value="bad-vcp-hmac">잘못된 차량 HMAC</option><option value="bad-protobuf">잘못된 Protobuf</option>
+                <option value="lost-response">수락 후 응답 유실</option>
+              </select>
+            </label>
+            <button>차량 설정 적용</button>
+          </form>
+        </aside>
+        <section class="map-panel" aria-labelledby="map-heading">
+          <div class="map-heading"><div><h2 id="map-heading">가상 내비게이션</h2><p>Flowad 테스트 좌표를 잇는 시뮬레이션 경로</p></div><button type="button" id="read">상태 조회</button></div>
+          <canvas id="map" aria-label="차량과 경유지 순서 도식" role="img">차량 및 경유지 정보는 아래 목록에 표시됩니다.</canvas>
+          <div class="map-legend"><span id="map-position"></span><span id="total-commands"></span></div>
+          <ol id="visit-order" aria-label="현재 방문 순서"></ol>
+        </section>
+      </div>
+      <div class="workspace">
+        <section aria-labelledby="test-heading">
+          <h2 id="test-heading">명령 테스트</h2>
+          <form id="test-form">
+            <div class="fields command-settings">
+              <label>Proxy 구현<select id="implementation">
+                <option value="custom">Flowad Custom Go</option><option value="tesla-http">Tesla HTTP Reference</option>
+                <option value="maps2tesla">Maps2Tesla Python</option>
+              </select></label>
+              <label>전송 방식<select id="transport"><option value="signed">VCP 서명</option><option value="rest">Fleet REST</option></select></label>
+              <label>Proxy 장애 시나리오<select id="proxy-fault">
+                <option value="normal">정상</option><option value="bad-proxy-hmac">잘못된 Proxy HMAC</option>
+                <option value="proxy-replay">Nonce 재사용</option><option value="sdk-version">SDK 버전 불일치</option>
+                <option value="environment">환경 불일치</option>
+              </select></label>
+            </div>
+            <ol id="points" class="point-list" aria-label="전송할 경유지"></ol>
+            <div class="actions">
+              <button type="button" id="add-point">경유지 추가</button><button type="button" id="preview">Dry Run</button>
+              <button class="primary" id="send">가상 차량으로 전송</button><button type="button" id="repeat" disabled>재전송</button>
+              <button type="button" id="compare">명령 비교</button>
+            </div>
+          </form>
+          <p id="run-status" role="status"></p>
+          <div class="comparison" id="comparison" hidden>
+            <table>
+              <caption>동일한 경유지 요청 비교</caption>
+              <thead><tr><th scope="col">Proxy</th><th scope="col">결과</th><th scope="col">세션</th><th scope="col">HMAC</th><th scope="col">명령</th><th scope="col">시간</th></tr></thead>
+              <tbody id="comparison-results"></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="diagnostics" aria-labelledby="diagnostics-heading">
+          <h2 id="diagnostics-heading">프로토콜 진단</h2>
+          <ol id="stages"></ol>
+          <details><summary>요청 및 결과 JSON</summary><pre id="output"></pre></details>
+          <div class="actions"><button id="copy" type="button">결과 JSON 복사</button><button id="reset" type="button">테스트 초기화</button></div>
+        </section>
+      </div>
+      <details class="history-panel"><summary>전송 이력</summary><ol id="history"></ol></details>
+    </div>
+  </main>
+  <script type="module" src="./simulator.js"></script>
+</body>
+</html>

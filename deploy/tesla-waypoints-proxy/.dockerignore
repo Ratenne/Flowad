@@ -5,3 +5,9 @@
 !main.go
 !vcp.go
 !TESLA-SDK-LICENSE
+!config.go
+!config/
+!config/*.json
+!simulator_*.go
+!simulator_python.py
+!python-*.lock

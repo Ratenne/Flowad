@@ -1,3 +1,5 @@
+import type {SimulatorRun} from './tesla-simulator';
+
 export interface Env {
   ASSETS?: Fetcher;
   SAFE_UPSTREAM_DIAGNOSTICS?: string;
@@ -5,6 +7,18 @@ export interface Env {
   DB: D1Database;
   TOKEN_ENCRYPTION_KEY: string;
   NAVIGATION_TICKET_SECRET: string;
+  TESLA_SIMULATOR_DB?: D1Database;
+  TESLA_SIMULATOR_ENABLED?: string;
+  TESLA_SIMULATOR_FLEET_ORIGIN?: string;
+  TESLA_SIMULATOR_PROXY_ORIGIN?: string;
+  TESLA_SIMULATOR_REFERENCE_ORIGIN?: string;
+  TESLA_SIMULATOR_PYTHON_ORIGIN?: string;
+  TESLA_SIMULATOR_ALLOWED_ORIGINS?: string;
+  TESLA_SIMULATOR_PROXY_SECRET?: string;
+  TESLA_SIMULATOR_PUBLIC_KEY_SHA256?: string;
+  TESLA_SIMULATOR_FLEET_SECRET?: string;
+  TESLA_SIMULATOR_ACCESS_CODE?: string;
+  TESLA_SIMULATOR_ENCRYPTION_KEY?: string;
   TESLA_CLIENT_ID?: string;
   TESLA_CLIENT_SECRET?: string;
   TESLA_REDIRECT_URI?: string;
@@ -121,4 +135,6 @@ export interface Session {
   vehicles: Record<string, string>; vehicleNames?:Record<string,string>; selected?: string; lastVehicle?: string; plan?: Plan;
   activeDestination?: ActiveDestinationObservation;
   trialPlaces?:TrialPlaceEvidence[];
+  simulatorRuns?:SimulatorRun[];
+  simulatorResetAt?:number;
 }

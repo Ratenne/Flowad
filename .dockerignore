@@ -10,3 +10,4 @@ pleos-android
 *.pfx
 *.jks
 *.keystore
+.tesla-simulator-local

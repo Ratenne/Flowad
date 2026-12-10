@@ -1,0 +1,71 @@
+name: flowad-tesla-simulator
+x-proxy-settings: &proxy-settings
+  TESLA_ENVIRONMENT: SIMULATOR
+  TESLA_SIMULATOR_PROXY_SECRET: ${TESLA_SIMULATOR_PROXY_SECRET:?Generate simulator credentials}
+  TESLA_SIMULATOR_KEY_FILE: /test-key.pem
+  TESLA_SIMULATOR_KEY_SHA256: ${TESLA_SIMULATOR_KEY_SHA256:?Generate simulator credentials}
+x-proxy: &proxy
+  image: flowad-tesla-simulator-proxy:local
+  build:
+    context: ../tesla-waypoints-proxy
+  networks: [sandbox]
+  volumes:
+    - ${SIM_KEY_FILE:?Generate simulator credentials}:/test-key.pem:ro
+services:
+  tesla-fleet:
+    image: flowad-tesla-simulator-proxy:local
+    build:
+      context: ../tesla-waypoints-proxy
+    command: [fleet]
+    networks: [sandbox]
+    environment:
+      PORT: 8090
+      TESLA_ENVIRONMENT: SIMULATOR
+      TESLA_SIMULATOR_FLEET_SECRET: ${TESLA_SIMULATOR_FLEET_SECRET:?Generate simulator credentials}
+      TESLA_SIMULATOR_PAIRED_PUBLIC_KEY: ${TESLA_SIMULATOR_PAIRED_PUBLIC_KEY:?Generate simulator credentials}
+  tesla-proxy:
+    <<: *proxy
+    environment: *proxy-settings
+  tesla-reference:
+    <<: *proxy
+    command: [reference]
+    environment: *proxy-settings
+  tesla-python:
+    <<: *proxy
+    image: flowad-tesla-simulator-python:local
+    build:
+      context: ../tesla-waypoints-proxy
+      target: python-runtime
+    environment: *proxy-settings
+  worker:
+    build:
+      context: ../..
+      dockerfile: deploy/tesla-simulator/Worker.Dockerfile
+    networks: [sandbox]
+    configs:
+      - source: worker-secrets
+        target: /app/workers/.dev.vars
+    volumes:
+      - state:/app/workers/.wrangler
+    depends_on: [tesla-fleet, tesla-proxy, tesla-reference, tesla-python]
+  ingress:
+    image: nginx:alpine
+    ports: ["127.0.0.1:8787:8787"]
+    networks: [sandbox, ingress]
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on: [worker]
+configs:
+  worker-secrets:
+    content: |
+      TESLA_SIMULATOR_ACCESS_CODE=${TESLA_SIMULATOR_ACCESS_CODE:?Generate simulator credentials}
+      TESLA_SIMULATOR_ENCRYPTION_KEY=${TESLA_SIMULATOR_ENCRYPTION_KEY:?Generate simulator credentials}
+      TESLA_SIMULATOR_PROXY_SECRET=${TESLA_SIMULATOR_PROXY_SECRET:?Generate simulator credentials}
+      TESLA_SIMULATOR_FLEET_SECRET=${TESLA_SIMULATOR_FLEET_SECRET:?Generate simulator credentials}
+      TESLA_SIMULATOR_PUBLIC_KEY_SHA256=${TESLA_SIMULATOR_KEY_SHA256:?Generate simulator credentials}
+networks:
+  sandbox:
+    internal: true
+  ingress: {}
+volumes:
+  state:

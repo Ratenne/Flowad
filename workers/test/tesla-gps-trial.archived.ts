@@ -3,7 +3,8 @@ import {authenticated,call,config,external,json} from './helpers';
 import {Sessions} from '../src/repository';
 import {finish,point} from '../src/routing';
 import {issue} from '../src/tickets';
-import {AUDIENCE} from '../src/tesla-client';
+import {liveTesla} from '../src/tesla-config';
+const AUDIENCE=liveTesla.oauthAudience;
 import {now} from '../src/utils';
 import type {Env,GpsTrialReport,Session} from '../src/types';
 

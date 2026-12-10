@@ -3,8 +3,7 @@ import type { Env, Session, WaypointsCommandDiagnostics } from './types';
 import {postSignedWaypoints,probeWaypointsProxy} from './tesla-waypoints-proxy';
 import type { Lease } from './repository';
 import { Failure, httpJson, httpsBase, now } from './utils';
-export const AUDIENCE='https://fleet-api.prd.na.vn.cloud.tesla.com';
-export const TOKEN='https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token';
+import {liveTeslaConfiguration,teslaUpstream,virtualAccess,virtualRefresh,virtualVin,type TeslaConfiguration} from './tesla-config';
 const tokens=z.object({access_token:z.string().min(1),refresh_token:z.string().min(1),expires_in:z.number().int().positive(),scope:z.string().optional()});
 export type TokenResponse=z.infer<typeof tokens>;
 export interface CommandDiagnostics {httpStatus:number;result:boolean|null;reason:string|null}
@@ -18,18 +17,32 @@ function commandDiagnostics(httpStatus:number,data:unknown):CommandDiagnostics{
  return {httpStatus,result:typeof result==='boolean'?result:null,
   reason:reason==null?null:typeof reason==='string'&&safeReasons.has(reason)?reason:'REDACTED'};
 }
-export function configured(e: Env) {return !!(e.TESLA_CLIENT_ID&&e.TESLA_CLIENT_SECRET&&e.TESLA_REDIRECT_URI);}
+export function configured(e: Env) {return !!(e.TESLA_CLIENT_ID&&e.TESLA_CLIENT_SECRET&&liveTeslaConfiguration(e).oauthRedirectUri);}
 export function acceptTokens(s: Session, raw: unknown): TokenResponse {
   const parsed=tokens.safeParse(raw);if(!parsed.success)throw new Failure('TOKEN_RESPONSE_INVALID');
   const t=parsed.data;s.tokens={access:t.access_token,refresh:t.refresh_token,expires:now()+t.expires_in};return t;
 }
 export function hasScope(t: TokenResponse, scope: string){return t.scope===undefined||t.scope.split(/\s+/).includes(scope);}
 export class TeslaClient {
-  constructor(private env: Env, private lease: Lease) {}
-  async token(fields: Record<string,string>) {return this.request(TOKEN,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(fields).toString()},false,undefined,fields.grant_type==='refresh_token');}
+  constructor(private env: Env, private lease: Pick<Lease,'data'|'save'>, private config:TeslaConfiguration=liveTeslaConfiguration(env)) {}
+  async token(fields: Record<string,string>) {
+    const simulator=this.config.environment==='SIMULATOR',refresh=fields.grant_type==='refresh_token';
+    if(refresh&&virtualRefresh.test(fields.refresh_token??'')!==simulator)throw new Failure('REAUTH_REQUIRED');
+    const data=await this.request(this.config.oauthTokenUrl,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body:new URLSearchParams(fields).toString()},false,undefined,refresh,true);
+    if(simulator){
+      const parsed=tokens.safeParse(data);
+      if(!parsed.success||!virtualAccess.test(parsed.data.access_token)||!virtualRefresh.test(parsed.data.refresh_token))
+        throw new Failure('TOKEN_RESPONSE_INVALID');
+    }
+    return data;
+  }
   async access() {
     const s=this.lease.data;
     if(!s.tokens)throw new Failure('NOT_CONNECTED');
+    const simulator=this.config.environment==='SIMULATOR';
+    if(virtualAccess.test(s.tokens.access)!==simulator||virtualRefresh.test(s.tokens.refresh)!==simulator)
+      throw new Failure('REAUTH_REQUIRED');
     if(now()>=s.tokens.expires-30){
       const previous=s.tokens;
       const refresh=previous.refresh;
@@ -78,7 +91,8 @@ export class TeslaClient {
     return s.tokens!.access;
   }
   async get(path: string) {
-    return this.request(AUDIENCE+path,{headers:{Authorization:`Bearer ${await this.access()}`}});
+    this.checkVehiclePath(path);
+    return this.request(this.config.fleetApiOrigin+path,{headers:{Authorization:`Bearer ${await this.access()}`}});
   }
   async command(path: string, body: unknown, observe?:(data:CommandDiagnostics)=>void) {
     if(!/^\/api\/1\/vehicles\/[^/]+\/command\/navigation_gps_request$/.test(path))throw new Failure('UNSUPPORTED_COMMAND');
@@ -86,6 +100,8 @@ export class TeslaClient {
   }
   async waypointsCommand(path:string,body:unknown,proxy:Awaited<ReturnType<typeof probeWaypointsProxy>>,
     diagnostics:WaypointsCommandDiagnostics,beforeSend?:()=>Promise<void>){
+    this.checkVehiclePath(path);
+    if(proxy.config.environment!==this.config.environment)throw new Failure('PROXY_ENVIRONMENT_MISMATCH');
     const token=await this.access();
     if(!this.lease.data.commands)throw new Failure('COMMAND_PERMISSION_REQUIRED');
     await beforeSend?.();
@@ -101,15 +117,21 @@ export class TeslaClient {
     }finally{diagnostics.elapsedMs=Date.now()-started;}
   }
   private async sendNavigation(path:string,body:unknown,observe?:(data:CommandDiagnostics)=>void){
-    const base=this.env.TESLA_COMMAND_PROXY_URL?httpsBase(this.env.TESLA_COMMAND_PROXY_URL):AUDIENCE;
+    if(this.config.environment==='LIVE'&&!this.config.allowRealVehicleCommands)throw new Failure('COMMAND_PERMISSION_REQUIRED');
+    const base=this.config.commandProxyOrigin?httpsBase(this.config.commandProxyOrigin):this.config.fleetApiOrigin;
     if(new URL(base).pathname!=='/')throw new Failure('NOT_CONFIGURED',503);
+    this.checkVehiclePath(path);
     const token=await this.access();
     if(!this.lease.data.commands)throw new Failure('COMMAND_PERMISSION_REQUIRED');
     return this.request(base+path,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify(body)},true,observe);
   }
-  private async request(url: string, init: RequestInit, command=false, observe?:(data:CommandDiagnostics)=>void, refreshExchange=false): Promise<unknown> {
+  private checkVehiclePath(path:string){
+    const vin=/^\/api\/1\/vehicles\/([^/]+)/.exec(path)?.[1];
+    if(vin&&virtualVin.test(decodeURIComponent(vin))!==(this.config.environment==='SIMULATOR'))throw new Failure('INVALID_DESTINATION');
+  }
+  private async request(url: string, init: RequestInit, command=false, observe?:(data:CommandDiagnostics)=>void, refreshExchange=false,tokenExchange=false): Promise<unknown> {
     try {
-      const r=await httpJson(url,init,refreshExchange?5000:10000),status=r.status,path=new URL(url).pathname;
+      const r=await httpJson(teslaUpstream(this.config,url),init,tokenExchange?this.config.tokenRequestTimeoutMs:this.config.fleetRequestTimeoutMs),status=r.status,path=new URL(url).pathname;
       if(observe)observe(commandDiagnostics(status,r.data));
       if(this.env.SAFE_UPSTREAM_DIAGNOSTICS==='true'){
         // Status-only audit. Never log URL (VIN), query, body, code or tokens.
@@ -117,7 +139,7 @@ export class TeslaClient {
         const operation=path.endsWith('/token')?'oauth_token':path==='/api/1/vehicles'?'vehicles':path.endsWith('/vehicle_data_cached')?'reading':path.endsWith('/vehicle_data')?'location':command?navigation:'vehicle_info';
         console.info(JSON.stringify({event:'tesla_upstream_http',operation,httpStatus:status}));
       }
-      if(status===401){delete this.lease.data.tokens;this.lease.data.vehicles={};delete this.lease.data.vehicleNames;delete this.lease.data.selected;throw new Failure('REAUTH_REQUIRED');}
+      if(status===401||refreshExchange&&status===400&&(r.data as {error?:string}|null)?.error==='invalid_grant'){delete this.lease.data.tokens;this.lease.data.vehicles={};delete this.lease.data.vehicleNames;delete this.lease.data.selected;throw new Failure('REAUTH_REQUIRED');}
       if(command&&status===400&&r.data&&typeof r.data==='object'){
         const error=(r.data as {error?:unknown}).error;
         if(error==='invalid_command')throw new Failure('UNSUPPORTED_COMMAND');

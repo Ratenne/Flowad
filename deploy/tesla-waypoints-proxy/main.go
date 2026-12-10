@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ecdh"
+	"crypto/ecdsa"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -28,13 +30,13 @@ import (
 )
 
 const (
-	build      = "flowad-vcp-1"
-	sdkCommit  = "281b3a70caaef258e2f7dfe0136a2a192b8cb017"
 	command    = "navigation_waypoints_request"
 	authWindow = 45 * time.Second
 )
 
 var (
+	build       = profile("live").ExpectedProxyBuild
+	sdkCommit   = profile("live").ExpectedSDKCommit
 	commandPath = regexp.MustCompile("^/api/1/vehicles/([A-HJ-NPR-Z0-9]{17})/command/" + command + "$")
 	opaque      = regexp.MustCompile("^[A-Za-z0-9_-]{43}$")
 	placeID     = regexp.MustCompile("^refId:[A-Za-z0-9_-]{10,512}$")
@@ -52,13 +54,15 @@ type commandResponse struct {
 }
 type sender func(context.Context, string, string, string) result
 type service struct {
-	key       []byte
-	instance  string
-	keyStatus string
-	send      sender
-	mu        sync.Mutex
-	nonces    map[string]time.Time
-	slots     chan struct{}
+	fingerprint string
+	config      configuration
+	key         []byte
+	instance    string
+	keyStatus   string
+	send        sender
+	mu          sync.Mutex
+	nonces      map[string]time.Time
+	slots       chan struct{}
 }
 
 func digest(data []byte) string {
@@ -119,7 +123,8 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.write(w, 200, map[string]bool{"ok": true})
 		return
 	}
-	capability := r.Method == http.MethodGet && r.URL.Path == "/capabilities"
+	capability := r.Method == http.MethodGet && (r.URL.Path == "/capabilities" ||
+		s.config.SimulatorEnabled && (r.URL.Path == "/capabilities/sdk-version" || r.URL.Path == "/capabilities/environment"))
 	parts := commandPath.FindStringSubmatch(r.URL.Path)
 	if !capability && (r.Method != http.MethodPost || parts == nil) {
 		s.write(w, 404, result{Error: "PROXY_COMMAND_UNSUPPORTED"})
@@ -144,9 +149,29 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if capability {
 		nonce := r.Header.Get("X-Flowad-Nonce")
-		proof := strings.Join([]string{"capability-v1", nonce, s.instance, build, sdkCommit, command, s.keyStatus}, "\n")
-		s.write(w, 200, map[string]string{"protocol": "flowad-waypoints-v1", "instance": s.instance, "build": build, "sdkCommit": sdkCommit,
-			"command": command, "keyStatus": s.keyStatus, "signature": base64.RawURLEncoding.EncodeToString(s.mac(proof))})
+		proxyBuild, commit := s.config.ExpectedProxyBuild, s.config.ExpectedSDKCommit
+		if proxyBuild == "" {
+			proxyBuild, commit = build, sdkCommit
+		}
+		environment := s.config.Environment
+		switch r.URL.Path {
+		case "/capabilities/sdk-version":
+			commit = "simulated-incompatible-sdk"
+		case "/capabilities/environment":
+			environment = "LIVE"
+		}
+		proof := []string{"capability-v1", nonce, s.instance, proxyBuild, commit, command, s.keyStatus}
+		reply := map[string]string{"protocol": "flowad-waypoints-v1", "instance": s.instance, "build": proxyBuild, "sdkCommit": commit, "command": command, "keyStatus": s.keyStatus}
+		if s.config.Environment == "SIMULATOR" {
+			proof[0] = "capability-v2"
+			proof = append(proof, environment, s.fingerprint)
+			if s.fingerprint != "" {
+				reply["keyFingerprint"] = s.fingerprint
+			}
+			reply["environment"] = environment
+		}
+		reply["signature"] = base64.RawURLEncoding.EncodeToString(s.mac(strings.Join(proof, "\n")))
+		s.write(w, 200, reply)
 		return
 	}
 	if s.send == nil {
@@ -154,6 +179,11 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bearer := r.Header.Get("Authorization")
+	simulator := s.config.Environment == "SIMULATOR"
+	if virtualVIN(parts[1]) != simulator || virtualBearer(bearer) != simulator {
+		s.write(w, 403, result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"})
+		return
+	}
 	wire, err := parseWaypoints(body)
 	if err != nil || !strings.HasPrefix(bearer, "Bearer ") || len(bearer) <= 7 || len(bearer) > 8192 {
 		s.write(w, 400, result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"})
@@ -166,7 +196,11 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.write(w, 429, result{Error: "PROXY_RATE_LIMIT", FailureStage: "PROXY"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
+	timeout := s.config.VCPCommandTimeoutMs
+	if timeout == 0 {
+		timeout = profile("live").VCPCommandTimeoutMs
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(timeout)*time.Millisecond)
 	defer cancel()
 	s.write(w, 200, s.send(ctx, parts[1], bearer, wire))
 }
@@ -190,12 +224,41 @@ func parseWaypoints(body []byte) (string, error) {
 	}
 	return input.Waypoints, nil
 }
+
+const simulatorKeyType = "FLOWAD SIMULATOR P256 PRIVATE KEY"
+
 func loadKey(file, expected string) (protocol.ECDHPrivateKey, string) {
+	return loadProfileKey(file, expected, false)
+}
+
+func loadProfileKey(file, expected string, simulator bool) (protocol.ECDHPrivateKey, string) {
 	if file == "" {
 		return nil, "PROXY_KEY_MISSING"
 	}
-	key, err := protocol.LoadPrivateKey(file)
-	if err != nil {
+	raw, err := os.ReadFile(file)
+	if err != nil || len(raw) > 16384 {
+		return nil, "PROXY_KEY_INVALID"
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil || (block.Type == simulatorKeyType) != simulator {
+		return nil, "PROXY_KEY_INVALID"
+	}
+	var parsed any
+	if block.Type == "EC PRIVATE KEY" {
+		parsed, err = x509.ParseECPrivateKey(block.Bytes)
+	} else {
+		parsed, err = x509.ParsePKCS8PrivateKey(block.Bytes)
+	}
+	private, ok := parsed.(*ecdsa.PrivateKey)
+	if err != nil || !ok {
+		return nil, "PROXY_KEY_INVALID"
+	}
+	secret, err := private.ECDH()
+	if err != nil || secret.Curve() != ecdh.P256() {
+		return nil, "PROXY_KEY_INVALID"
+	}
+	key := protocol.UnmarshalECDHPrivateKey(secret.Bytes())
+	if key == nil {
 		return nil, "PROXY_KEY_INVALID"
 	}
 	pub, err := ecdh.P256().NewPublicKey(key.PublicBytes())
@@ -229,18 +292,61 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) == 2 && os.Args[1] == "version" {
-		fmt.Println(build, sdkCommit)
+	config, configErr := startupConfig()
+	if configErr != nil {
+		log.Fatal(configErr)
+	}
+	if len(os.Args) == 2 && os.Args[1] == "fleet" {
+		if !config.SimulatorEnabled {
+			log.Fatal("Fleet simulator requires SIMULATOR")
+		}
+		runFakeFleet(port, config)
 		return
 	}
-	secret, err := base64.RawURLEncoding.DecodeString(os.Getenv("TESLA_WAYPOINTS_PROXY_AUTH_SECRET"))
+	if len(os.Args) == 2 && os.Args[1] == "version" {
+		fmt.Println(config.ExpectedProxyBuild, config.ExpectedSDKCommit)
+		return
+	}
+	if len(os.Args) > 2 || len(os.Args) == 2 && (!config.SimulatorEnabled || (os.Args[1] != "reference" && os.Args[1] != "python")) {
+		log.Fatal("unknown command or incompatible Tesla environment")
+	}
+	secretName, keyName, fingerprintName := "TESLA_WAYPOINTS_PROXY_AUTH_SECRET", "TESLA_VCP_KEY_FILE", "TESLA_VCP_PUBLIC_KEY_SHA256"
+	if config.SimulatorEnabled {
+		secretName, keyName, fingerprintName = "TESLA_SIMULATOR_PROXY_SECRET", "TESLA_SIMULATOR_KEY_FILE", "TESLA_SIMULATOR_KEY_SHA256"
+	}
+	secret, err := base64.RawURLEncoding.DecodeString(os.Getenv(secretName))
 	if err != nil || len(secret) != 32 {
 		log.Fatal("configure the 32-byte proxy authentication secret")
 	}
-	key, status := loadKey(os.Getenv("TESLA_VCP_KEY_FILE"), os.Getenv("TESLA_VCP_PUBLIC_KEY_SHA256"))
-	s := &service{key: secret, instance: base64.RawURLEncoding.EncodeToString(randBytes()), keyStatus: status, nonces: make(map[string]time.Time), slots: make(chan struct{}, 2)}
+	fingerprint := os.Getenv(fingerprintName)
+	if fingerprint == "" {
+		fingerprint = config.ExpectedPublicKeyFingerprint
+	}
+	var key protocol.ECDHPrivateKey
+	var status string
+	if config.SimulatorEnabled {
+		key, status = loadProfileKey(os.Getenv(keyName), fingerprint, true)
+	} else {
+		key, status = loadKey(os.Getenv(keyName), fingerprint)
+	}
+	confirmedFingerprint := ""
+	if status == "READY" {
+		confirmedFingerprint = strings.ToLower(fingerprint)
+	}
+	s := &service{config: config, fingerprint: confirmedFingerprint, key: secret, instance: base64.RawURLEncoding.EncodeToString(randBytes()), keyStatus: status, nonces: make(map[string]time.Time), slots: make(chan struct{}, 2)}
 	if key != nil {
-		s.send = newVCPSender(key)
+		s.send = newVCPSender(key, config)
+		if config.SimulatorEnabled && len(os.Args) == 2 {
+			switch os.Args[1] {
+			case "reference":
+				s.config.ExpectedProxyBuild = config.ExpectedReferenceBuild
+				s.send = newReferenceSender(key, config)
+			case "python":
+				s.config.ExpectedProxyBuild = config.ExpectedPythonBuild
+				s.config.ExpectedSDKCommit = config.ExpectedPythonSdkVersion
+				s.send = newPythonSender(config, os.Getenv(keyName))
+			}
+		}
 	}
 	server := &http.Server{Addr: ":" + port, Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second,
 		WriteTimeout: 27 * time.Second, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0)}

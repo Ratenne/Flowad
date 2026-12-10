@@ -350,3 +350,29 @@ it('previews and sends direct inputs through the selected authenticated LIVE pro
  expect(result).toMatchObject({apiStatus:'ACCEPTED',diagnostics:{vcpDiagnostics:trace}});
  expect(commandCalls(upstream)).toHaveLength(1);
 });
+
+it.each([
+ ['PROXY_CAPABILITY_SCHEMA_INVALID',()=>json({protocol:'flowad-waypoints-v1'})],
+ ['PROXY_BUILD_MISMATCH',(init?:RequestInit)=>proxyCapability(init,{build:'flowad-vcp-2'})],
+ ['PROXY_SDK_COMMIT_MISMATCH',(init?:RequestInit)=>proxyCapability(init,{sdkCommit:'b'.repeat(40)})],
+] as const)('preserves the public blocker and reports %s on the legacy Place ID route',async(diagnostic,reply)=>{
+ const upstream=external((url,init)=>{
+  if(url===proxyOrigin+'/capabilities')return reply(init);
+  if(url.includes('/v1/places/'))return json(place(new URL(url).pathname.split('/').at(-1)!));
+  throw Error('unexpected upstream');
+ });
+ const a=await prepared({TESLA_WAYPOINTS_EXTENDED_ENABLED:'true'});
+ expect(a.p).toMatchObject({canSend:false,proxySupport:'PROXY_VERSION_UNVERIFIED',blockers:['PROXY_VERSION_UNVERIFIED'],
+  proxyVersionDiagnostic:diagnostic,apiStatus:'NOT_SENT',attemptedCommands:0});
+ expect(upstream.mock.calls.map(([url])=>String(url)).filter(url=>url.includes('/capabilities'))).toEqual([proxyOrigin+'/capabilities']);
+ expect(commandCalls(upstream)).toHaveLength(0);
+});
+
+it('accepts a valid legacy Capability for Custom Place IDs with the extended flag enabled',async()=>{
+ const upstream=setupUpstream();
+ const a=await prepared({TESLA_WAYPOINTS_EXTENDED_ENABLED:'true'});
+ expect(a.p).toMatchObject({canSend:true,proxySupport:'SUPPORTED',attemptedCommands:0});
+ expect(a.p).not.toHaveProperty('proxyVersionDiagnostic');
+ expect(upstream.mock.calls.map(([url])=>String(url)).filter(url=>url.includes('/capabilities'))).toEqual([proxyOrigin+'/capabilities']);
+ expect(commandCalls(upstream)).toHaveLength(0);
+});

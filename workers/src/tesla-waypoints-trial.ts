@@ -114,7 +114,8 @@ function audit(p:TrialPlan,s:Session,env:Env){
  console.info(JSON.stringify({event:'tesla_waypoints_trial',planId:p.id,mode:p.mode,strategy:result.strategy,command,
   attemptedCommands:p.attempted,placeCount:result.placeCount,verifiedCount:result.verifiedCount,
   schemaValidated:!!result.dryRun,apiStatus:result.apiStatus,error:p.error,failureStage:result.failureStage,...result.diagnostics,
-  transport:result.transport,proxySupport:result.proxySupport,proxyBuild:result.proxyBuild,plannedCommands:result.commandCount,
+  transport:result.transport,proxySupport:result.proxySupport,proxyBuild:result.proxyBuild,
+  proxyVersionDiagnostic:result.proxyVersionDiagnostic,plannedCommands:result.commandCount,
   acceptedCommands:p.status==='API_ACCEPTED'?1:0,vehicleConfirmation:result.vehicleConfirmation}));
 }
 export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:(s:Session)=>string,label:(s:Session,id:string)=>string,mode:'WAYPOINTS'|'WAYPOINTS_TRIAL'){

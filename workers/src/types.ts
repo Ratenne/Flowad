@@ -107,7 +107,7 @@ export interface WaypointsCommandDiagnostics {
 export interface WaypointsTrial {
   placeIds:string[]; input?:import('./waypoints-formats').WaypointPoint[]; implementation?:import('./waypoints-formats').WaypointImplementation; pythonProfile?:import('./waypoints-formats').PythonProfile; vehicleName:string; dryRunApproval?:string; placeEvidenceHash?:string;
   diagnostics?:WaypointsCommandDiagnostics;
-  proxyState?:{proxySupport:string;proxyBuild?:string};
+  proxyState?:import('./tesla-waypoints-proxy').ProxyState;
   observation?:import('./tesla-waypoints-trial').TrialObservation;
 }
 export interface Plan {
@@ -122,7 +122,7 @@ export interface Plan {
     dryRunValidated: boolean; attemptedCommands: number; acceptedCommands: number;
     mappingResults?:Array<{order:number;name:string;status:string;reason?:string;cached?:boolean;searchCalls:number;detailsCalls:number}>;
     totalCommands: number | null;
-    proxyState?:{proxySupport:string;proxyBuild?:string};
+    proxyState?:import('./tesla-waypoints-proxy').ProxyState;
     diagnostics?:WaypointsCommandDiagnostics;
   };
   roadVerified?: boolean;

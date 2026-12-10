@@ -11,7 +11,11 @@ const capabilitySchema=z.object({
  protocol:z.literal('flowad-waypoints-v1'),instance:opaque,build:z.string().max(80),sdkCommit:z.string().max(64),
  command:z.string().max(80),keyStatus:z.enum(['READY','PROXY_KEY_MISSING','PROXY_KEY_INVALID','PROXY_KEY_MISMATCH']),environment:z.enum(['LIVE','SIMULATOR']).optional(),keyFingerprint:z.string().regex(/^[a-f0-9]{64}$/).optional(),signature:opaque
 });
-export type ProxyState={proxySupport:string;proxyBuild?:string};
+export type ProxyVersionDiagnostic='PROXY_CAPABILITY_SCHEMA_INVALID'|'PROXY_BUILD_MISMATCH'|'PROXY_SDK_COMMIT_MISMATCH';
+export type ProxyState={proxySupport:string;proxyBuild?:string;proxyVersionDiagnostic?:ProxyVersionDiagnostic};
+class ProxyVersionFailure extends Failure {
+ constructor(readonly diagnostic:ProxyVersionDiagnostic){super('PROXY_VERSION_UNVERIFIED',503);}
+}
 type ReadyProxy=ProxyState&{instance:string;origin:string;key:CryptoKey;config:TeslaConfiguration};
 const errorCodes=['UNSUPPORTED','PROXY_AUTH_FAILED','PROXY_REPLAY','PROXY_RATE_LIMIT','PROXY_INVALID_REQUEST','PROXY_COMMAND_UNSUPPORTED',
  'PROXY_KEY_MISSING','PROXY_KEY_INVALID','PROXY_KEY_MISMATCH','VIRTUAL_KEY_REQUIRED','COMMAND_PROTOCOL_REQUIRED',
@@ -66,13 +70,14 @@ export async function probeWaypointsProxy(env:Env,config=liveTeslaConfiguration(
  if(request.status===404||request.status===405)throw new Failure('PROXY_COMMAND_UNSUPPORTED',503);
  if(request.status!==200)throw new Failure('PROXY_UNAVAILABLE',503);
  const parsed=capabilitySchema.safeParse(request.data);
- if(!parsed.success)throw new Failure('PROXY_VERSION_UNVERIFIED',503);
+ if(!parsed.success)throw new ProxyVersionFailure('PROXY_CAPABILITY_SCHEMA_INVALID');
  const c=parsed.data;
  const proof=[c.environment?'capability-v2':'capability-v1',requestNonce,c.instance,c.build,c.sdkCommit,c.command,c.keyStatus,...(c.environment?[c.environment,c.keyFingerprint??'']:[])].join('\n');
  if(!await crypto.subtle.verify('HMAC',key,from64(c.signature),bytes(proof)))throw new Failure('PROXY_AUTH_FAILED',403);
  if(c.command!==command)throw new Failure('PROXY_COMMAND_UNSUPPORTED',503);
  if((config.extendedCapability&&!c.environment)||(c.environment??'LIVE')!==config.environment)throw new Failure('PROXY_ENVIRONMENT_MISMATCH',503);
- if(c.build!==config.expectedProxyBuild||c.sdkCommit!==config.expectedSdkCommit)throw new Failure('PROXY_VERSION_UNVERIFIED',503);
+ if(c.build!==config.expectedProxyBuild)throw new ProxyVersionFailure('PROXY_BUILD_MISMATCH');
+ if(c.sdkCommit!==config.expectedSdkCommit)throw new ProxyVersionFailure('PROXY_SDK_COMMIT_MISMATCH');
  if(config.expectedPublicKeyFingerprint&&c.keyFingerprint!==config.expectedPublicKeyFingerprint)throw new Failure('PROXY_KEY_MISMATCH',503);
  if(c.keyStatus!=='READY')throw new Failure(c.keyStatus,503);
  return {proxySupport:'SUPPORTED',proxyBuild:c.build,instance:c.instance,origin,key,config};
@@ -81,7 +86,10 @@ export async function waypointsProxyState(env:Env,config=liveTeslaConfiguration(
  try{
   const {proxySupport,proxyBuild}=await probeWaypointsProxy(env,config);
   return {proxySupport,proxyBuild};
- }catch(error){return {proxySupport:error instanceof Failure?error.code:'PROXY_UNAVAILABLE'};}
+ }catch(error){
+  if(error instanceof ProxyVersionFailure)return {proxySupport:error.code,proxyVersionDiagnostic:error.diagnostic};
+  return {proxySupport:error instanceof Failure?error.code:'PROXY_UNAVAILABLE'};
+ }
 }
 export async function postSignedWaypoints(proxy:ReadyProxy,vehiclePath:string,body:unknown,token:string,onReply?:(reply:WaypointsProxyReply)=>void){
  if(!/^\/api\/1\/vehicles\/[A-Za-z0-9_-]+$/.test(vehiclePath))throw new Failure('INVALID_DESTINATION');

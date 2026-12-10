@@ -1,3 +1,5 @@
+import type {SimulatorRun} from './tesla-simulator';
+
 export interface Env {
   ASSETS?: Fetcher;
   SAFE_UPSTREAM_DIAGNOSTICS?: string;
@@ -5,11 +7,26 @@ export interface Env {
   DB: D1Database;
   TOKEN_ENCRYPTION_KEY: string;
   NAVIGATION_TICKET_SECRET: string;
+  TESLA_SIMULATOR_DB?: D1Database;
+  TESLA_SIMULATOR_ENABLED?: string;
+  TESLA_SIMULATOR_FLEET_ORIGIN?: string;
+  TESLA_SIMULATOR_PROXY_ORIGIN?: string;
+  TESLA_SIMULATOR_REFERENCE_ORIGIN?: string;
+  TESLA_SIMULATOR_PYTHON_ORIGIN?: string;
+  TESLA_SIMULATOR_ALLOWED_ORIGINS?: string;
+  TESLA_SIMULATOR_PROXY_SECRET?: string;
+  TESLA_SIMULATOR_PUBLIC_KEY_SHA256?: string;
+  TESLA_SIMULATOR_FLEET_SECRET?: string;
+  TESLA_SIMULATOR_ACCESS_CODE?: string;
+  TESLA_SIMULATOR_ENCRYPTION_KEY?: string;
   TESLA_CLIENT_ID?: string;
   TESLA_CLIENT_SECRET?: string;
   TESLA_REDIRECT_URI?: string;
   TESLA_COMMAND_PROXY_URL?: string;
   TESLA_WAYPOINTS_PROXY_URL?: string;
+  TESLA_WAYPOINTS_EXTENDED_ENABLED?:string;
+  TESLA_WAYPOINTS_REFERENCE_URL?:string;
+  TESLA_WAYPOINTS_PYTHON_URL?:string;
   TESLA_WAYPOINTS_PROXY_ENABLED?: string;
   TESLA_WAYPOINTS_PROXY_AUTH_SECRET?: string;
   TESLA_MULTI_STOP_MODE?: string; // absent/off, dry-run, enabled (explicit consent still required)
@@ -82,10 +99,11 @@ export interface TrialPlace extends TrialPlaceEvidence {
 }
 export interface WaypointsCommandDiagnostics {
   httpStatus:number|null; result:boolean|null; reason:string|null; elapsedMs:number|null;
+  vcpDiagnostics?:import('./tesla-waypoints-proxy').VCPDiagnostics;
   signedCommandAttempted?:boolean; failureStage?:string;
 }
 export interface WaypointsTrial {
-  placeIds:string[]; vehicleName:string; dryRunApproval?:string; placeEvidenceHash?:string;
+  placeIds:string[]; input?:import('./waypoints-formats').WaypointPoint[]; implementation?:import('./waypoints-formats').WaypointImplementation; pythonProfile?:import('./waypoints-formats').PythonProfile; vehicleName:string; dryRunApproval?:string; placeEvidenceHash?:string;
   diagnostics?:WaypointsCommandDiagnostics;
   proxyState?:{proxySupport:string;proxyBuild?:string};
   observation?:import('./tesla-waypoints-trial').TrialObservation;
@@ -121,4 +139,6 @@ export interface Session {
   vehicles: Record<string, string>; vehicleNames?:Record<string,string>; selected?: string; lastVehicle?: string; plan?: Plan;
   activeDestination?: ActiveDestinationObservation;
   trialPlaces?:TrialPlaceEvidence[];
+  simulatorRuns?:SimulatorRun[];
+  simulatorResetAt?:number;
 }

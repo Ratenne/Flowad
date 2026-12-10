@@ -98,3 +98,6 @@ Thumbs.db
 
 # dist/ contains tracked application source, public POIs and runtime terrain.
 # Keep dist/, package-lock.json, tesla-partner-public-key.txt and examples in Git.
+
+# Locally generated Tesla simulator credentials
+/.tesla-simulator-local/

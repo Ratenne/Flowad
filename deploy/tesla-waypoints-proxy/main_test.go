@@ -175,9 +175,9 @@ func TestSignedFleetConnectorSendsActionOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	c := &fleetConnector{vin: sampleVIN, bearer: "Bearer mock-oauth", inbox: make(chan []byte, 1), client: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+	c := &fleetConnector{origin: profile("live").FleetAPIOrigin, vin: sampleVIN, bearer: "Bearer mock-oauth", inbox: make(chan []byte, 1), client: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		calls++
-		if r.URL.String() != fleetOrigin+"/api/1/vehicles/"+sampleVIN+"/signed_command" {
+		if r.URL.String() != profile("live").FleetAPIOrigin+"/api/1/vehicles/"+sampleVIN+"/signed_command" {
 			t.Fatal("unexpected fleet endpoint")
 		}
 		var input struct {

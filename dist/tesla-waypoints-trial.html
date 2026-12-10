@@ -28,7 +28,22 @@
     </form>
   </section>
   <div id="trial" hidden>
-    <section>
+    <section id="extendedWaypoints" hidden>
+      <h2>전송 형식</h2>
+      <label>프록시<select id="waypointProxy">
+        <option value="custom">Flowad Custom</option><option value="tesla-http">Tesla HTTP Reference</option><option value="maps2tesla">Maps2Tesla Python</option>
+      </select></label>
+      <label id="waypointSdkLabel" hidden>Maps2Tesla SDK<select id="waypointSdk">
+        <option value="1.24.0">1.24.0</option><option value="1.25.0" selected>1.25.0</option>
+      </select></label>
+      <label>입력 형식<select id="waypointFormat">
+        <option value="place">Google Place ID</option><option value="coordinates">위도·경도 직접 전달</option>
+        <option value="address">주소 문자열 직접 전달</option><option value="raw">Raw WAYPOINTS 문자열</option>
+      </select></label>
+      <label id="waypointDirectLabel" hidden>경유지 값<textarea id="waypointDirect" rows="4" maxlength="4096"></textarea></label>
+      <p id="waypointDirectHint" hidden></p>
+    </section>
+    <section id="verifiedPlaceSection">
       <h2>방문 장소</h2>
       <p>차량으로 접근할 수 있는 공개 장소를 2개 이상 선택하고 Google Maps에서 실제 진입로를 확인하세요.</p>
       <div id="courseSuggestions" hidden><p>추천 코스의 공개 장소를 검색해 추가할 수 있습니다. 전송할 장소와 방문 순서를 확인하세요.</p><div id="courseSearchButtons"></div></div>
@@ -57,6 +72,7 @@
       <label id="consentLabel" hidden><input id="consent" type="checkbox"> 차량이 정차 중이며 위 차량과 JSON을 확인했습니다. 기존 경로가 변경될 수 있음에 동의합니다.</label>
       <button id="send" type="button" disabled>실제 차량으로 WAYPOINTS 전송</button>
       <p id="apiResult" role="status"></p>
+      <details id="vcpTrace" hidden><summary>VCP 상세 진단</summary><pre id="vcpTraceValue"></pre></details>
     </section>
     <section id="record" hidden>
       <h2 id="recordTitle">실차 결과 기록</h2>

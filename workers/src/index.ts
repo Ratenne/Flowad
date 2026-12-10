@@ -3,6 +3,7 @@ import { cleanup } from './repository';
 import {createApiApp} from './http-app';
 import {mountRecommendationApi,recommendationMethods} from './recommendation-api';
 import { tesla } from './tesla';
+import {simulatorApi} from './tesla-simulator';
 import { charging } from './charging';
 import { locations } from './location';
 import {cleanupGooglePlaces} from './google-places';
@@ -21,6 +22,11 @@ app.route('/api/tesla',tesla);app.route('/api/charging',charging);app.route('/ap
 export default {
   async fetch(request:Request,env:Env,ctx:ExecutionContext){
     const u=new URL(request.url),prefix=env.API_PREFIX??'';
+    const simulatorBase=prefix+'/api/tesla-simulator';
+    if(u.pathname===simulatorBase||u.pathname.startsWith(simulatorBase+'/')){
+      u.pathname=u.pathname.slice(simulatorBase.length)||'/';
+      return simulatorApi.fetch(new Request(u,request),env,ctx);
+    }
     if(env.ASSETS&&!u.pathname.startsWith('/api/')&&!u.pathname.startsWith(prefix+'/api/')){
       if(env.TESLA_REDIRECT_URI&&u.origin!==new URL(env.FRONTEND_URL).origin){
         const target=new URL(env.FRONTEND_URL);
@@ -51,7 +57,11 @@ export default {
     return app.fetch(request,env,ctx);
   },
   async scheduled(event:ScheduledController,env:Env){
-    if(event.cron==='*/30 * * * *'){await cleanup(env);await cleanupGooglePlaces(env);}
+    if(event.cron==='*/30 * * * *'){
+      await cleanup(env);await cleanupGooglePlaces(env);
+      if(env.TESLA_SIMULATOR_DB&&env.TESLA_SIMULATOR_ENABLED==='true'&&env.TESLA_SIMULATOR_DB!==env.DB&&
+        await env.TESLA_SIMULATOR_DB.prepare('SELECT id FROM simulator_binding WHERE id=1').first('id'))await cleanup({...env,DB:env.TESLA_SIMULATOR_DB});
+    }
     if(event.cron===keepaliveCron)await runRoadKeepalive(env,event.scheduledTime);
   }
 } satisfies ExportedHandler<Env>;

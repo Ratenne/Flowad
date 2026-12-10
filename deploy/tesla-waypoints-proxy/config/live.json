@@ -1,0 +1,35 @@
+{
+  "environment": "LIVE",
+  "fleetApiOrigin": "https://fleet-api.prd.na.vn.cloud.tesla.com",
+  "oauthAuthorizationUrl": "https://auth.tesla.com/oauth2/v3/authorize",
+  "oauthTokenUrl": "https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token",
+  "oauthAudience": "https://fleet-api.prd.na.vn.cloud.tesla.com",
+  "oauthRedirectUri": null,
+  "commandProxyOrigin": null,
+  "waypointsProxyOrigin": null,
+  "expectedProxyBuild": "flowad-vcp-1",
+  "expectedSdkCommit": "281b3a70caaef258e2f7dfe0136a2a192b8cb017",
+  "expectedPublicKeyFingerprint": null,
+  "capabilityTimeoutMs": 6500,
+  "commandTimeoutMs": 26000,
+  "fleetRequestTimeoutMs": 10000,
+  "tokenRequestTimeoutMs": 5000,
+  "vcpRequestTimeoutMs": 9000,
+  "vcpCommandTimeoutMs": 22000,
+  "tlsHandshakeTimeoutMs": 4000,
+  "allowRealVehicleCommands": true,
+  "allowTeslaUpstream": true,
+  "simulatorEnabled": false,
+  "allowedUpstreamOrigins": [
+    "https://fleet-api.prd.na.vn.cloud.tesla.com",
+    "https://auth.tesla.com",
+    "https://fleet-auth.prd.vn.cloud.tesla.com"
+  ],
+  "expectedReferenceBuild": "flowad-vcp-reference-1",
+  "expectedPythonBuild": "flowad-vcp-maps2tesla-1",
+  "expectedPythonSdkVersion": "1.25.0@6.3.2@7.36.2",
+  "pythonSDKVersions": {
+    "1.24.0": "1.24.0@6.3.0@7.36.2",
+    "1.25.0": "1.25.0@6.3.2@7.36.2"
+  }
+}

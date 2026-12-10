@@ -51,6 +51,17 @@ const message=code=>errors[code]||signedWaypointMessages[code]||code;
 const element=(tag,text)=>Object.assign(document.createElement(tag),{textContent:text});
 const coords=p=>p.latitude.toFixed(6)+', '+p.longitude.toFixed(6);
 let csrf='',accessCode='',busy=false,plan=null,preview=null,draft=[],saved=[],needsRefresh=false;
+let extended=false;
+const directFormat=()=>extended?$('waypointFormat').value:'place';
+function extendedInput(){
+ if(!extended)return {};
+ const implementation=$('waypointProxy').value;
+ return {implementation,...(implementation==='maps2tesla'?{pythonProfile:$('waypointSdk').value}:{})};
+}
+function directPoints(){
+ const kind=directFormat(),value=$('waypointDirect').value;
+ return kind==='raw'?[{kind,value}]:value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean).map(value=>({kind,value}));
+}
 const searches=new Map();
 const placeDetails=new Map();
 function withDetails(place){
@@ -110,7 +121,17 @@ function render(){
  $('reuse').hidden=!$('saved').options.length;
  for(const id of ['verify','search','reuse'])for(const control of $(id).elements)control.disabled=busy||locked;
  for(const list of ['searchResults','courseSearchButtons'])for(const button of $(list).querySelectorAll('button'))button.disabled=busy||locked;
- $('dry').disabled=busy||locked||draft.length<2;
+ const kind=directFormat(),direct=kind!=='place';
+ if(extended){
+  const python=$('waypointProxy').value==='maps2tesla';
+  $('waypointSdkLabel').hidden=!python;
+  $('waypointDirectLabel').hidden=$('waypointDirectHint').hidden=!direct;
+  $('verifiedPlaceSection').hidden=direct;
+  $('waypointDirectHint').textContent={coordinates:'경유지마다 위도,경도를 한 줄에 입력하세요.',address:'경유지 주소를 한 줄에 하나씩 입력하세요.',raw:'전송할 WAYPOINTS 문자열을 입력하세요.'}[kind]??'';
+  for(const option of $('waypointFormat').options)option.disabled=python&&option.value!=='place';
+  for(const id of ['waypointProxy','waypointSdk','waypointFormat','waypointDirect'])$(id).disabled=busy||locked;
+ }
+ $('dry').disabled=busy||locked||(direct?!directPoints().some(point=>point.value.trim()):draft.length<2);
  $('roadCheck').disabled=busy||locked||draft.length<2;
  $('send').disabled=!canSend();
  $('consentLabel').hidden=!consentAvailable();
@@ -118,8 +139,8 @@ function render(){
  $('wire').hidden=!preview?.dryRun;
  $('wire').textContent=preview?.dryRun?JSON.stringify(preview.dryRun.body,null,2):'';
  $('summary').textContent=preview?[
-  preview.vehicleName,preview.command,
-  `경유지 ${preview.placeCount}개 · Place ID 검증 ${preview.verifiedCount}/${preview.placeCount} · API 명령 예정 ${preview.dryRun?.plannedCommandCount??0}회`,
+  preview.vehicleName,preview.command,preview.implementation,preview.pythonProfile,
+  preview.dryRun?.body?.format?`직접 입력 · API 명령 예정 ${preview.dryRun?.plannedCommandCount??0}회`:`경유지 ${preview.placeCount}개 · Place ID 검증 ${preview.verifiedCount}/${preview.placeCount} · API 명령 예정 ${preview.dryRun?.plannedCommandCount??0}회`,
   preview.transport==='SIGNED_WAYPOINTS_PROXY'?['WAYPOINTS 서명 프록시',preview.proxyBuild,preview.proxySupport==='SUPPORTED'?'지원 확인':null].filter(Boolean).join(' · '):'',
   preview.canSend&&consentAvailable()?'승인 후 전송 가능':(preview.blockers?.map(message).join(' / ')||message('PLAN_EXPIRED'))
  ].filter(Boolean).join(' · '):'장소를 검증한 뒤 Dry Run을 실행하세요.';
@@ -130,8 +151,13 @@ function render(){
  const result=plan??preview;
  $('apiResult').textContent=result?[statuses[result.apiStatus],`차량 명령 호출 ${result.attemptedCommands}회`,
   result.diagnostics?.httpStatus?('HTTP '+result.diagnostics.httpStatus):'',
+  result.diagnostics?.vcpDiagnostics?`VCP 세션 ${result.diagnostics.vcpDiagnostics.sessionRequests}회 · 서명 명령 ${result.diagnostics.vcpDiagnostics.signedActions}회 · 응답 ${result.diagnostics.vcpDiagnostics.responseBytes} B`:'',
   result.error?message(result.error):'',result.observation?'차량 화면 결과 기록됨 (USER_REPORTED)':'차량 화면 결과 미확인'
  ].filter(Boolean).join(' · '):'';
+ if($('vcpTrace')){
+  $('vcpTrace').hidden=!result?.diagnostics?.vcpDiagnostics;
+  $('vcpTraceValue').textContent=result?.diagnostics?.vcpDiagnostics?JSON.stringify(result.diagnostics.vcpDiagnostics,null,2):'';
+ }
  for(const control of $('observation').elements)control.disabled=busy||needsRefresh;
 }
 async function refreshConnection(){
@@ -156,7 +182,19 @@ async function refreshConnection(){
 }
 function readTrial(result){
  saved=result.savedPlaces.map(withDetails);plan=result.plan;preview=plan;
- if(plan)draft=plan.requestedOrder.map(id=>saved.find(p=>p.id===id)??{id});
+ extended=result.extendedEnabled===true;
+ if(extended){
+  $('extendedWaypoints').hidden=false;
+  for(const option of $('waypointProxy').options)option.disabled=!result.implementations[option.value];
+  if(plan){
+   $('waypointProxy').value=plan.implementation??'custom';
+   $('waypointSdk').value=plan.pythonProfile??'1.25.0';
+   const format=plan.dryRun?.body?.format;
+   $('waypointFormat').value={RAW_COORDINATES:'coordinates',RAW_ADDRESS:'address',RAW_WAYPOINTS:'raw'}[format]??'place';
+   $('waypointDirect').value=format?plan.requestedOrder.join('\n'):'';
+  }
+ }
+ if(plan&&!plan.dryRun?.body?.format)draft=plan.requestedOrder.map(id=>saved.find(p=>p.id===id)??{id});
  if(!plan)resetObservation();
  if(plan?.observation){
   const form=$('observation'),value=plan.observation;
@@ -251,8 +289,15 @@ $('roadCheck').onclick=()=>run(async()=>{
  if(plan)plan.roadResults=result.roadResults;
  status('OSRM 도로 확인 결과를 방문 장소에 표시했습니다.');
 });
+for(const id of ['waypointProxy','waypointSdk','waypointFormat','waypointDirect']){
+ $(id)?.addEventListener(id==='waypointDirect'?'input':'change',()=>{
+  if(!extended)return;
+  if(id==='waypointProxy'&&$('waypointProxy').value==='maps2tesla')$('waypointFormat').value='place';
+  invalidate();render();
+ });
+}
 $('dry').onclick=()=>run(async()=>{
- invalidate();const result=await waypointApi('dry-run',{placeIds:draft.map(p=>p.id)});
+ invalidate();const result=await waypointApi('dry-run',{...extendedInput(),...(directFormat()==='place'?{placeIds:draft.map(p=>p.id)}:{points:directPoints()})});
  preview=result;plan=result.planId?result:null;
  status(result.planId?'Dry Run 완료. 실제 차량 명령 0회.':'Dry Run에서 전송을 차단했습니다.');
 });

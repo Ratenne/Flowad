@@ -1,0 +1,7 @@
+-r python-common.lock
+tesla-fleet-api==1.25.0 \
+    --hash=sha256:be58c94fd4eec411f79a0e623ebdb46b99051a3e351f83dc170769fe72277f4f \
+    --hash=sha256:db12fd262009be38dfd6d4b5f731acf61f44b3eca81713244ce15436ea6b9d0a
+tesla-protocol==6.3.2 \
+    --hash=sha256:10e3ca0a9d6e8522393ca2f66a58fdf00c77b0b41bb95295b0d8d519978c416f \
+    --hash=sha256:ba388f5f94ee3ad32e69f294203db467d0255f8b90d8cf2abbca63e39a3e0611

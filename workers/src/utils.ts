@@ -3,7 +3,7 @@ import { z } from 'zod';
 z.config({jitless:true});
 export class Failure extends Error {
   context?:{courseId?:string;waypointOrders?:number[]};
-  constructor(public code: string, public status: 400 | 403 | 409 | 413 | 429 | 503 = 400, public retryAfterSeconds?:number) { super(code); }
+  constructor(public code: string, public status: 400 | 401 | 403 | 405 | 409 | 413 | 422 | 429 | 502 | 503 = 400, public retryAfterSeconds?:number) { super(code); }
 }
 export const coordinate = z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) });
 export const now = () => Math.floor(Date.now() / 1000);

@@ -18,17 +18,47 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const fleetOrigin = "https://fleet-api.prd.na.vn.cloud.tesla.com"
-
 // The SDK performs the handshake, command encoding and VCP signing. This
 // connector fixes the Fleet API origin and does not permit a second action.
+type vcpDiagnostics struct {
+	SessionRequests int    `json:"sessionRequests"`
+	SignedActions   int    `json:"signedActions"`
+	AuthMethod      string `json:"authMethod,omitempty"`
+	RequestFlags    uint32 `json:"requestFlags,omitempty"`
+	CommandBytes    int    `json:"commandBytes,omitempty"`
+	ResponseBytes   int    `json:"responseBytes"`
+	ResponseFault   int32  `json:"responseFault"`
+}
+
+func (d *vcpDiagnostics) request(m *universal.RoutableMessage) {
+	if m.GetSessionInfoRequest() != nil {
+		d.SessionRequests++
+		return
+	}
+	d.SignedActions++
+	if m.GetSignatureData().GetHMAC_PersonalizedData() != nil {
+		d.AuthMethod = "HMAC"
+	}
+	d.RequestFlags = m.GetFlags()
+	d.CommandBytes = len(m.GetProtobufMessageAsBytes())
+}
+func (d *vcpDiagnostics) response(payload []byte) {
+	var m universal.RoutableMessage
+	if proto.Unmarshal(payload, &m) == nil {
+		d.ResponseBytes = len(payload)
+		d.ResponseFault = int32(m.GetSignedMessageStatus().GetSignedMessageFault())
+	}
+}
+
 type fleetConnector struct {
 	client      *http.Client
+	origin      string
 	vin, bearer string
 	inbox       chan []byte
 	closeOnce   sync.Once
 	attempted   atomic.Bool
 	status      atomic.Int32
+	diagnostics *vcpDiagnostics
 }
 
 func (c *fleetConnector) VIN() string                               { return c.vin }
@@ -51,13 +81,16 @@ func (c *fleetConnector) Send(ctx context.Context, payload []byte) error {
 			return protocol.NewError("signed action already attempted", true, false)
 		}
 	}
+	if c.diagnostics != nil {
+		c.diagnostics.request(&message)
+	}
 	c.status.Store(0)
 	command := struct {
 		Payload []byte `json:"routable_message"`
 	}{payload}
 	client := *c.client
 	client.Transport = statusTransport{base: client.Transport, record: &c.status}
-	body, err := inet.SendFleetAPICommand(ctx, &client, "Flowad-WAYPOINTS/1", c.bearer, fleetOrigin+"/api/1/vehicles/"+c.vin+"/signed_command", command)
+	body, err := inet.SendFleetAPICommand(ctx, &client, "Flowad-WAYPOINTS/1", c.bearer, c.origin+"/api/1/vehicles/"+c.vin+"/signed_command", command)
 	if err != nil {
 		var upstream *inet.HTTPError
 		if errors.As(err, &upstream) {
@@ -86,6 +119,9 @@ func (c *fleetConnector) Send(ctx context.Context, payload []byte) error {
 	if json.Unmarshal(body, &response) != nil || len(response.Payload) == 0 {
 		return protocol.NewError("invalid Fleet response", !handshake, false)
 	}
+	if !handshake && c.diagnostics != nil {
+		c.diagnostics.response(response.Payload)
+	}
 	select {
 	case c.inbox <- response.Payload:
 		return nil
@@ -110,11 +146,13 @@ func (t statusTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	return response, err
 }
-func newVCPSender(key protocol.ECDHPrivateKey) sender {
-	transport := &http.Transport{TLSHandshakeTimeout: 4 * time.Second, MaxIdleConnsPerHost: 2, IdleConnTimeout: 25 * time.Second}
-	client := &http.Client{Transport: transport, Timeout: 9 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return func(ctx context.Context, vin, bearer, waypoints string) result {
-		conn := &fleetConnector{client: client, vin: vin, bearer: bearer, inbox: make(chan []byte, connector.BufferSize)}
+func newVCPSender(key protocol.ECDHPrivateKey, config configuration) sender {
+	transport := &http.Transport{TLSHandshakeTimeout: time.Duration(config.TLSHandshakeTimeoutMs) * time.Millisecond, MaxIdleConnsPerHost: 2, IdleConnTimeout: 25 * time.Second}
+	client := &http.Client{Transport: transport, Timeout: time.Duration(config.VCPRequestTimeoutMs) * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return func(ctx context.Context, vin, bearer, waypoints string) (reply result) {
+		diagnostics := &vcpDiagnostics{}
+		defer func() { reply.VCPDiagnostics = diagnostics }()
+		conn := &fleetConnector{diagnostics: diagnostics, origin: config.FleetAPIOrigin, client: client, vin: vin, bearer: bearer, inbox: make(chan []byte, connector.BufferSize)}
 		car, err := vehicle.NewVehicle(conn, key, nil)
 		if err != nil {
 			return result{Error: "PROXY_KEY_INVALID", FailureStage: "PROXY"}

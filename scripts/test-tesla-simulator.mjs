@@ -85,12 +85,34 @@ for(const implementation of Object.keys(ready.implementations)){
   assert.equal(edge.status,'ACCEPTED',JSON.stringify(edge));
   assert.deepEqual(edge.vehicle.waypoints,list.map(p=>'refId:'+p.value));
  }
- for(const list of [[{kind:'coordinates',value:'37.5,127.0'}],[{kind:'address',value:'서울특별시 중구 세종대로 110'}],
-  [{kind:'raw',value:'example'}],[points[0],{kind:'raw',value:'example'}]]){
-  const unsupported=await request('preview',{...command,implementation,points:list},first);
-  assert.equal(unsupported.data.error,'UNSUPPORTED_INPUT');
+ assert.equal(run.proxy.vcpDiagnostics.authMethod,'HMAC');
+ assert.equal(run.proxy.vcpDiagnostics.signedActions,1);
+ assert.ok(run.proxy.vcpDiagnostics.responseBytes>0);
+ const cases=[
+  [['37.5,127.0','37.51,127.05'],'coordinates','37.5,127.0,37.51,127.05'],
+  [['서울특별시 중구 세종대로 110','서울특별시 종로구 사직로 161'],'address','서울특별시 중구 세종대로 110,서울특별시 종로구 사직로 161'],
+  [['  opaque|direct,fixture  '],'raw','  opaque|direct,fixture  ']
+ ];
+ for(const [values,kind,wire] of cases){
+  const direct=values.map(value=>({kind,value}));
+  if(implementation==='maps2tesla'){
+   const unsupported=await request('preview',{...command,implementation,points:direct},first);
+   assert.equal(unsupported.data.error,'UNSUPPORTED_INPUT');
+  }else{
+   const {run:result}=await send(first,{implementation,points:direct});
+   assert.equal(result.status,'ACCEPTED',JSON.stringify(result));
+   assert.equal(result.vehicle.navigationWire,wire);
+   if(kind==='coordinates')assert.deepEqual(result.vehicle.waypoints,values);
+   assert.equal(result.proxy.vcpDiagnostics.signedActions,1);
+  }
  }
+ const mixed=await request('preview',{...command,implementation,points:[points[0],{kind:'raw',value:'example'}]},first);
+ assert.equal(mixed.data.error,'UNSUPPORTED_INPUT');
 }
+const older=(await send(first,{implementation:'maps2tesla',pythonProfile:'1.24.0'})).run;
+assert.equal(older.status,'ACCEPTED',JSON.stringify(older));
+assert.equal(older.pythonProfile,'1.24.0');
+assert.equal(older.proxy.vcpDiagnostics.authMethod,'HMAC');
 await step('preview',400,first,{...command,points:[]});
 await step('preview',400,first,{...command,points:Array(17).fill(points[0])});
 assert.equal((await send(first,{transport:'rest'})).run.status,'COMMAND_PROTOCOL_REQUIRED');

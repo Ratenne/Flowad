@@ -112,6 +112,7 @@ export class TeslaClient {
         diagnostics.result=reply.response?.result??null;
         diagnostics.reason=reply.error??null;
         diagnostics.signedCommandAttempted=reply.signedCommandAttempted;
+        if(reply.vcpDiagnostics)diagnostics.vcpDiagnostics=reply.vcpDiagnostics;
         diagnostics.failureStage=reply.failureStage;
       });
     }finally{diagnostics.elapsedMs=Date.now()-started;}

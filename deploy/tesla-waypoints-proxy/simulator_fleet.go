@@ -31,26 +31,35 @@ type fakeTrace struct {
 	DurationMs   int64    `json:"durationMs"`
 }
 type fakeVehicle struct {
-	VIN         string    `json:"vin"`
-	Name        string    `json:"name"`
-	State       string    `json:"state"`
-	Battery     int       `json:"battery"`
-	Charging    bool      `json:"charging"`
-	Range       float64   `json:"rangeKm"`
-	Latitude    float64   `json:"latitude"`
-	Longitude   float64   `json:"longitude"`
-	Paired      bool      `json:"paired"`
-	Waypoints   []string  `json:"waypoints"`
-	Destination string    `json:"destination"`
-	Count       int       `json:"commandCount"`
-	Scenario    string    `json:"scenario"`
-	Trace       fakeTrace `json:"trace"`
-	key         *ecdh.PrivateKey
-	sessions    map[vcp.Domain]*vehicleSession
+	VIN            string    `json:"vin"`
+	Name           string    `json:"name"`
+	State          string    `json:"state"`
+	Battery        int       `json:"battery"`
+	Charging       bool      `json:"charging"`
+	Range          float64   `json:"rangeKm"`
+	Latitude       float64   `json:"latitude"`
+	Longitude      float64   `json:"longitude"`
+	Paired         bool      `json:"paired"`
+	Waypoints      []string  `json:"waypoints"`
+	Destination    string    `json:"destination"`
+	NavigationWire string    `json:"navigationWire"`
+	Count          int       `json:"commandCount"`
+	Scenario       string    `json:"scenario"`
+	Trace          fakeTrace `json:"trace"`
+	key            *ecdh.PrivateKey
+	sessions       map[vcp.Domain]*vehicleSession
 }
 
 func (v *fakeVehicle) updateNavigation(wire string) {
+	v.NavigationWire = wire
 	v.Waypoints = strings.Split(wire, ",")
+	if _, err := validateDirectWaypoints(wire, "RAW_COORDINATES"); err == nil {
+		tokens := separator.Split(wire, -1)
+		v.Waypoints = make([]string, 0, len(tokens)/2)
+		for i := 0; i < len(tokens); i += 2 {
+			v.Waypoints = append(v.Waypoints, tokens[i]+","+tokens[i+1])
+		}
+	}
 	v.Destination = v.Waypoints[len(v.Waypoints)-1]
 	v.Count++
 }
@@ -363,6 +372,7 @@ func (f *fakeFleet) update(w http.ResponseWriter, r *http.Request, v *fakeVehicl
 		v.Count = 0
 		v.Waypoints = []string{}
 		v.Destination = ""
+		v.NavigationWire = ""
 		v.Trace = fakeTrace{}
 		v.Scenario = "normal"
 		clear(v.sessions)

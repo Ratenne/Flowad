@@ -16,10 +16,14 @@ type ReadyProxy=ProxyState&{instance:string;origin:string;key:CryptoKey;config:T
 const errorCodes=['UNSUPPORTED','PROXY_AUTH_FAILED','PROXY_REPLAY','PROXY_RATE_LIMIT','PROXY_INVALID_REQUEST','PROXY_COMMAND_UNSUPPORTED',
  'PROXY_KEY_MISSING','PROXY_KEY_INVALID','PROXY_KEY_MISMATCH','VIRTUAL_KEY_REQUIRED','COMMAND_PROTOCOL_REQUIRED',
  'COMMAND_RESULT_UNKNOWN','COMMAND_TIMEOUT','COMMAND_REJECTED','REAUTH_REQUIRED','PERMISSION_DENIED','PAYMENT_REQUIRED','INCORRECT_REGION','TESLA_RATE_LIMIT'] as const;
+const vcpDiagnostics=z.object({sessionRequests:z.number().int().nonnegative(),signedActions:z.number().int().nonnegative(),
+ authMethod:z.literal('HMAC').optional(),requestFlags:z.number().int().nonnegative().optional(),commandBytes:z.number().int().nonnegative().optional(),
+ responseBytes:z.number().int().nonnegative(),responseFault:z.number().int().nonnegative().optional()});
+export type VCPDiagnostics=z.infer<typeof vcpDiagnostics>;
 const replySchema=z.object({error:z.enum(errorCodes).optional(),
  failureStage:z.enum(['PROXY','VCP_SESSION','TESLA_COMMAND']).optional(),
  teslaHttpStatus:z.number().int().min(100).max(599).optional(),signedCommandAttempted:z.boolean(),
- response:z.object({result:z.boolean()}).optional()});
+ vcpDiagnostics:vcpDiagnostics.optional(),response:z.object({result:z.boolean()}).optional()});
 export type WaypointsProxyReply=z.infer<typeof replySchema>;
 function proxySecret(env:Env,config:TeslaConfiguration){
  return config.environment==='SIMULATOR'?env.TESLA_SIMULATOR_PROXY_SECRET:env.TESLA_WAYPOINTS_PROXY_AUTH_SECRET;
@@ -46,7 +50,7 @@ export async function probeWaypointsProxy(env:Env,config=liveTeslaConfiguration(
  if(invalid)throw new Failure(invalid,503);
  const origin=new URL(config.waypointsProxyOrigin!).origin,key=await crypto.subtle.importKey('raw',from64(proxySecret(env,config)!),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
  if(fault!=='normal'&&config.environment!=='SIMULATOR')throw new Failure('PROXY_NOT_CONFIGURED',503);
- const path='/capabilities'+(['sdk-version','environment'].includes(fault)?'/'+fault:''),requestNonce=nonce();
+ const path=(config.proxyPathPrefix??'')+'/capabilities'+(['sdk-version','environment'].includes(fault)?'/'+fault:config.extendedCapability?'/extended':''),requestNonce=nonce();
  let request;
  try{
   const headers=await signedHeaders(key,'GET',path,'','','',requestNonce);
@@ -67,7 +71,7 @@ export async function probeWaypointsProxy(env:Env,config=liveTeslaConfiguration(
  const proof=[c.environment?'capability-v2':'capability-v1',requestNonce,c.instance,c.build,c.sdkCommit,c.command,c.keyStatus,...(c.environment?[c.environment,c.keyFingerprint??'']:[])].join('\n');
  if(!await crypto.subtle.verify('HMAC',key,from64(c.signature),bytes(proof)))throw new Failure('PROXY_AUTH_FAILED',403);
  if(c.command!==command)throw new Failure('PROXY_COMMAND_UNSUPPORTED',503);
- if((c.environment??'LIVE')!==config.environment)throw new Failure('PROXY_ENVIRONMENT_MISMATCH',503);
+ if((config.extendedCapability&&!c.environment)||(c.environment??'LIVE')!==config.environment)throw new Failure('PROXY_ENVIRONMENT_MISMATCH',503);
  if(c.build!==config.expectedProxyBuild||c.sdkCommit!==config.expectedSdkCommit)throw new Failure('PROXY_VERSION_UNVERIFIED',503);
  if(config.expectedPublicKeyFingerprint&&c.keyFingerprint!==config.expectedPublicKeyFingerprint)throw new Failure('PROXY_KEY_MISMATCH',503);
  if(c.keyStatus!=='READY')throw new Failure(c.keyStatus,503);
@@ -84,7 +88,7 @@ export async function postSignedWaypoints(proxy:ReadyProxy,vehiclePath:string,bo
  const simulator=proxy.config.environment==='SIMULATOR';
  if(virtualVin.test(vehiclePath.split('/').at(-1)!)!==simulator||virtualAccess.test(token)!==simulator||
     (!simulator&&!proxy.config.allowRealVehicleCommands))throw new Failure('INVALID_DESTINATION');
- const path=vehiclePath+'/command/'+command,text=JSON.stringify(body);
+ const path=(proxy.config.proxyPathPrefix??'')+vehiclePath+'/command/'+command,text=JSON.stringify(body);
  let response;
  try{response=await httpJson(proxy.origin+path,{method:'POST',headers:await signedHeaders(proxy.key,'POST',path,proxy.instance,text,'Bearer '+token,nonce()),body:text},proxy.config.commandTimeoutMs,{maxBytes:4000});}
  catch(error){throw new Failure(error instanceof Failure&&error.code==='UPSTREAM_TIMEOUT'?'COMMAND_TIMEOUT':'COMMAND_RESULT_UNKNOWN');}

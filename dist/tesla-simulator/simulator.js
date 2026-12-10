@@ -16,7 +16,7 @@ const errors={
  SIMULATOR_NOT_CONFIGURED:'시뮬레이터 서버와 연결 설정이 필요합니다.',
  ACCESS_DENIED:'테스트 접근 코드가 일치하지 않습니다.',NOT_CONNECTED:'가상 차량을 다시 연결해 주세요.',
  REAUTH_REQUIRED:'가상 인증이 만료되었습니다. 접근 코드로 다시 연결해 주세요.',
- UNSUPPORTED_INPUT:'이 전송 구현은 Place ID 입력을 지원합니다.',
+ UNSUPPORTED_INPUT:'선택한 프록시 또는 전송 방식에서 지원하는 입력 형식을 확인하세요. Raw 문자열은 한 항목으로 입력하세요.',
  UNSUPPORTED:'이 전송 구현이 현재 구성에 연결되어 있지 않습니다.',
  COMMAND_RESULT_UNKNOWN:'응답을 받지 못했습니다. 차량 상태에서 반영 여부를 확인하세요.',
  COMMAND_TIMEOUT:'전송 시간이 초과되었습니다. 차량 상태에서 반영 여부를 확인하세요.',
@@ -38,8 +38,11 @@ function message(error,target='status'){el(target).textContent=errors[error]??er
 function updateSdk(){
  const key=el('implementation').value;
  el('active-proxy').textContent=names[key];
- el('sdk').textContent=key==='maps2tesla'?model.status.pythonVersion:model.status.sdkCommit.slice(0,12);
- el('sdk').title=key==='maps2tesla'?model.status.pythonVersion:model.status.sdkCommit;
+ const python=key==='maps2tesla';
+ el('python-profile-field').hidden=!python;
+ const version=python?model.status.pythonProfiles[el('python-profile').value]:model.status.sdkCommit;
+ el('sdk').textContent=python?version:version.slice(0,12);
+ el('sdk').title=version;
 }
 function presentVehicle(vehicle,controls=false){
  if(vehicle.vin!==el('vehicle').value)return;
@@ -75,6 +78,10 @@ function drawMap(){
  vehicle.waypoints.forEach((waypoint,index)=>{
   const fixture=fixtures[waypoint.replace(/^refId:/,'')];
   if(fixture)items.push({...fixture,index:index+1});
+  else if(/^[-+]?\d*\.?\d+,[-+]?\d*\.?\d+$/.test(waypoint)){
+   const [lat,lon]=waypoint.split(',').map(Number);
+   items.push({lat,lon,index:index+1});
+  }
  });
  const latitudes=items.map(p=>p.lat),longitudes=items.map(p=>p.lon);
  const minLat=Math.min(...latitudes),minLon=Math.min(...longitudes);
@@ -137,7 +144,7 @@ function renderPoints(){
   select.replaceChildren(...Object.entries(kinds).map(([key,label])=>option(key,label)));
   select.value=point.kind;
   select.addEventListener('change',()=>{point.kind=select.value;});
-  input.value=point.value;input.required=true;input.maxLength=512;input.placeholder='예: FlowadFixtureCityHall';
+  input.value=point.value;input.required=true;input.maxLength=4096;input.placeholder='예: FlowadFixtureCityHall';
   input.addEventListener('input',()=>{point.value=input.value;});
   kind.append('입력 형식',select);value.append('경유지 값',input);
   const controls=document.createElement('div');controls.className='row-actions';
@@ -172,7 +179,7 @@ function showResult(value){
 }
 function input(){
  return {vin:el('vehicle').value,implementation:el('implementation').value,points:structuredClone(model.points),
-  transport:el('transport').value,proxyFault:el('proxy-fault').value};
+  transport:el('transport').value,...(el('implementation').value==='maps2tesla'?{pythonProfile:el('python-profile').value}:{}),proxyFault:el('proxy-fault').value};
 }
 async function renderHistory(){
  const {history}=await api('history');
@@ -236,6 +243,7 @@ el('connect').addEventListener('submit',event=>{
 });
 el('vehicle').addEventListener('change',()=>void guarded(()=>readVehicle(true)));
 el('implementation').addEventListener('change',updateSdk);
+el('python-profile').addEventListener('change',updateSdk);
 el('read').addEventListener('click',()=>void guarded(()=>readVehicle(true)));
 el('controls').addEventListener('submit',event=>{
  event.preventDefault();
@@ -267,10 +275,10 @@ el('repeat').addEventListener('click',()=>void guarded(async()=>{
 }));
 el('compare').addEventListener('click',()=>void guarded(async()=>{
  if(!el('test-form').reportValidity())return;
- const common=input(),runs=[];
+ const {pythonProfile,...common}=input(),runs=[];
  for(const implementation of Object.keys(names)){
   if(!model.status.implementations[implementation]){runs.push({implementation,status:'UNSUPPORTED'});continue;}
-  try{runs.push((await send({...common,implementation,transport:'signed'},true)).run);}
+  try{runs.push((await send({...common,implementation,transport:'signed',...(implementation==='maps2tesla'?{pythonProfile:pythonProfile??el('python-profile').value}:{})},true)).run);}
   catch(error){runs.push({implementation,status:error.message});}
  }
  showResult({runs});

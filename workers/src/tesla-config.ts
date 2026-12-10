@@ -1,10 +1,11 @@
 import live from '../../deploy/tesla-waypoints-proxy/config/live.json';
 import simulator from '../../deploy/tesla-waypoints-proxy/config/simulator.json';
+import type {PythonProfile,WaypointImplementation} from './waypoints-formats';
 import type {Env} from './types';
 import {Failure,httpsBase} from './utils';
 
 export type TeslaConfiguration=Omit<typeof live,'environment'|'commandProxyOrigin'|'waypointsProxyOrigin'|'oauthRedirectUri'|'expectedPublicKeyFingerprint'> & {
- environment:'LIVE'|'SIMULATOR';commandProxyOrigin:string|null;waypointsProxyOrigin:string|null;oauthRedirectUri:string|null;expectedPublicKeyFingerprint:string|null
+ environment:'LIVE'|'SIMULATOR';commandProxyOrigin:string|null;waypointsProxyOrigin:string|null;oauthRedirectUri:string|null;expectedPublicKeyFingerprint:string|null;proxyPathPrefix?:string;extendedCapability?:boolean
 };
 export const liveTesla:TeslaConfiguration={...live,environment:'LIVE'};
 
@@ -55,3 +56,20 @@ export function teslaUpstream(config:TeslaConfiguration,value:string){
 export const virtualVin=/^SXMFLWAD00000000[12]$/;
 export const virtualAccess=/^sim-access-[A-Za-z0-9_-]{43}$/;
 export const virtualRefresh=/^sim-refresh-[A-Za-z0-9_-]{43}$/;
+
+export function waypointProxyVariant(env:Env,base:TeslaConfiguration,implementation:WaypointImplementation,profile:PythonProfile|undefined,extended:boolean):TeslaConfiguration{
+ const sim=base.environment==='SIMULATOR',python=implementation==='maps2tesla';
+ if(implementation==='custom'){
+  if(extended&&!sim&&env.TESLA_WAYPOINTS_EXTENDED_ENABLED!=='true')throw new Failure('UNSUPPORTED',422);
+  return {...base,extendedCapability:extended};
+ }
+ if(!sim&&env.TESLA_WAYPOINTS_EXTENDED_ENABLED!=='true')throw new Failure('UNSUPPORTED',422);
+ const origin=sim?(python?env.TESLA_SIMULATOR_PYTHON_ORIGIN:env.TESLA_SIMULATOR_REFERENCE_ORIGIN):
+  (python?env.TESLA_WAYPOINTS_PYTHON_URL:env.TESLA_WAYPOINTS_REFERENCE_URL);
+ if(!origin||origin===base.waypointsProxyOrigin)throw new Failure('UNSUPPORTED',422);
+ const config=sim?simulatorTeslaConfiguration({...env,TESLA_SIMULATOR_PROXY_ORIGIN:origin}):{...base,waypointsProxyOrigin:origin};
+ const selected=profile??'1.25.0';
+ return {...config,expectedProxyBuild:python?base.expectedPythonBuild:base.expectedReferenceBuild,
+  expectedSdkCommit:python?base.pythonSDKVersions[selected]:base.expectedSdkCommit,
+  proxyPathPrefix:python?'/python/'+selected:'',extendedCapability:true};
+}

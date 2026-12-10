@@ -21,6 +21,7 @@ type configuration struct {
 	ExpectedReferenceBuild       string
 	ExpectedPythonBuild          string
 	ExpectedPythonSdkVersion     string
+	PythonSDKVersions            map[string]string
 	ExpectedSDKCommit            string
 	ExpectedPublicKeyFingerprint string
 	VCPRequestTimeoutMs          int

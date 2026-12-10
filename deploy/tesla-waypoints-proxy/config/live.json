@@ -27,5 +27,9 @@
   ],
   "expectedReferenceBuild": "flowad-vcp-reference-1",
   "expectedPythonBuild": "flowad-vcp-maps2tesla-1",
-  "expectedPythonSdkVersion": "1.25.0@6.3.2@7.36.2"
+  "expectedPythonSdkVersion": "1.25.0@6.3.2@7.36.2",
+  "pythonSDKVersions": {
+    "1.24.0": "1.24.0@6.3.0@7.36.2",
+    "1.25.0": "1.25.0@6.3.2@7.36.2"
+  }
 }

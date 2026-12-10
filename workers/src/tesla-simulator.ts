@@ -1,10 +1,11 @@
+import {waypointBody,waypointImplementation,waypointPoint,pythonProfile} from './waypoints-formats';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {getCookie,setCookie} from 'hono/cookie';
 import {z} from 'zod';
 import {Sessions,quota,type Lease} from './repository';
 import {TeslaClient,acceptTokens} from './tesla-client';
-import {simulatorTeslaConfiguration,teslaUpstream,virtualAccess,virtualRefresh,virtualVin,type TeslaConfiguration} from './tesla-config';
+import {simulatorTeslaConfiguration,teslaUpstream,virtualAccess,virtualRefresh,virtualVin,waypointProxyVariant,type TeslaConfiguration} from './tesla-config';
 import {probeWaypointsProxy,proxyConfigurationIssue} from './tesla-waypoints-proxy';
 import type {Bindings,Env,WaypointsCommandDiagnostics} from './types';
 import {Failure,from64,hash,httpJson,now} from './utils';
@@ -12,15 +13,10 @@ import {Failure,from64,hash,httpJson,now} from './utils';
 const cookie='flowad-tesla-simulator';
 const clientId='flowad-simulator';
 const profileSchema=z.string().regex(virtualVin);
-const implementationSchema=z.enum(['custom','tesla-http','maps2tesla']);
 const vehiclePath=(vin:string)=>'/api/1/vehicles/'+profileSchema.parse(vin);
 const sessionData=z.object({response:z.object({state:z.enum(['online','offline','asleep'])})});
-const inputSchema=z.object({
- kind:z.enum(['place','coordinates','address','raw']),
- value:z.string().trim().min(1).max(512)
-}).strict();
 const commandSchema=z.object({
- vin:profileSchema,implementation:implementationSchema,points:z.array(inputSchema).min(1).max(16),
+ vin:profileSchema,implementation:waypointImplementation,points:z.array(waypointPoint).min(1).max(16),pythonProfile:pythonProfile.optional(),
  transport:z.enum(['signed','rest']).default('signed'),
  proxyFault:z.enum(['normal','bad-proxy-hmac','proxy-replay','sdk-version','environment']).default('normal')
 }).strict();
@@ -36,7 +32,7 @@ const controls=z.object({
 const readingSchema=z.object({
  response:z.object({
   vin:profileSchema,name:z.string(),state:z.string(),battery:z.number(),charging:z.boolean(),rangeKm:z.number(),
-  latitude:z.number(),longitude:z.number(),paired:z.boolean(),waypoints:z.array(z.string()),destination:z.string(),
+  latitude:z.number(),longitude:z.number(),paired:z.boolean(),waypoints:z.array(z.string()),destination:z.string(),navigationWire:z.string().optional(),
   commandCount:z.number(),scenario:z.string(),
   trace:z.object({handshakes:z.number(),attempts:z.number(),hmacVerified:z.boolean(),protobuf:z.string().optional(),error:z.string().optional(),durationMs:z.number(),
    sessionMs:z.number().optional(),signatureMs:z.number().optional(),protobufMs:z.number().optional(),navigationMs:z.number().optional()})
@@ -46,7 +42,7 @@ type Command=z.infer<typeof commandSchema>;
 type Vehicle=z.infer<typeof readingSchema>['response'];
 export type SimulatorRun={
  requestId:string; planId:string; commandId:string; fingerprint:string; implementation:Command['implementation']; vin:string;
- request:{waypoints:string}; status:string; stages:Record<string,{status:string;elapsedMs:number|null}>;
+ request:ReturnType<typeof waypointBody>; pythonProfile?:Command['pythonProfile']; status:string; stages:Record<string,{status:string;elapsedMs:number|null}>;
  proxy?:WaypointsCommandDiagnostics; vehicle?:Vehicle; createdAt:number;
 };
 
@@ -85,11 +81,9 @@ function validVirtualTokens(data:Lease['data']){
  if(!data.tokens||!virtualAccess.test(data.tokens.access)||!virtualRefresh.test(data.tokens.refresh))throw new Failure('REAUTH_REQUIRED',401);
 }
 function commandBody(input:Command){
- const points=input.points.map(point=>{
-  if(point.kind!=='place'||!/^[A-Za-z0-9_-]{10,512}$/.test(point.value))throw new Failure('UNSUPPORTED_INPUT',422);
-  return 'refId:'+point.value;
- });
- return {waypoints:points.join(',')};
+ const body=waypointBody(input.points,input.implementation,input.pythonProfile);
+ if(input.transport==='rest'&&(body.format||input.implementation!=='custom'))throw new Failure('UNSUPPORTED_INPUT',422);
+ return body;
 }
 function decodeVehicle(data:unknown){return readingSchema.parse(data).response;}
 async function controlVehicle(ctx:Isolated,client:TeslaClient,vin:string,body:unknown){
@@ -147,7 +141,7 @@ async function execute(ctx:Isolated,config:TeslaConfiguration,client:TeslaClient
  }
  if(run.status==='ACCEPTED'){
   const observed=run.vehicle,verified=!!observed&&observed.commandCount===Number(beforeCount)+1&&
-   observed.waypoints.join(',')===run.request.waypoints&&
+   (observed.navigationWire??observed.waypoints.join(','))===run.request.waypoints&&
    (input.transport==='rest'||observed.trace.hmacVerified&&observed.trace.protobuf==='NavigationWaypointsRequest');
   if(!verified)run.status='COMMAND_RESULT_UNKNOWN';
   run.stages.navigation={status:verified?'ok':'failed',elapsedMs:observed?.trace.navigationMs??null};
@@ -170,19 +164,13 @@ simulatorApi.onError((error,c)=>{
  return c.json({error:'SIMULATOR_UPSTREAM_FAILED'},503);
 });
 
-function implementationConfig(ctx:Isolated,env:Env,implementation:Command['implementation']){
- if(implementation==='custom')return ctx.config;
- const python=implementation==='maps2tesla';
- const origin=python?env.TESLA_SIMULATOR_PYTHON_ORIGIN:env.TESLA_SIMULATOR_REFERENCE_ORIGIN;
- if(!origin||origin===ctx.config.waypointsProxyOrigin)throw new Failure('UNSUPPORTED',422);
- const config=simulatorTeslaConfiguration({...env,TESLA_SIMULATOR_PROXY_ORIGIN:origin});
- return {...config,expectedProxyBuild:python?ctx.config.expectedPythonBuild:ctx.config.expectedReferenceBuild,
-  expectedSdkCommit:python?ctx.config.expectedPythonSdkVersion:ctx.config.expectedSdkCommit};
+function implementationConfig(ctx:Isolated,env:Env,input:Command){
+ return waypointProxyVariant(env,ctx.config,input.implementation,input.pythonProfile,input.points[0]?.kind!=='place');
 }
 
 simulatorApi.get('/status',async c=>{
  const ctx=await isolatedEnvironment(c.env);
- return c.json({environment:'SIMULATOR',connected:!!getCookie(c,cookie),sdkCommit:ctx.config.expectedSdkCommit,pythonVersion:ctx.config.expectedPythonSdkVersion,
+ return c.json({environment:'SIMULATOR',connected:!!getCookie(c,cookie),sdkCommit:ctx.config.expectedSdkCommit,pythonVersion:ctx.config.expectedPythonSdkVersion,pythonProfiles:ctx.config.pythonSDKVersions,
   implementations:{custom:true,'tesla-http':!!c.env.TESLA_SIMULATOR_REFERENCE_ORIGIN,maps2tesla:!!c.env.TESLA_SIMULATOR_PYTHON_ORIGIN}});
 });
 
@@ -238,11 +226,11 @@ simulatorApi.on(['GET','POST'],['/vehicles','/vehicle','/controls','/preview','/
   const input=await c.req.json();
   if(operation==='preview'){
    const parsed=commandSchema.parse(input);
-   implementationConfig(ctx,c.env,parsed.implementation);
+   implementationConfig(ctx,c.env,parsed);
    return c.json({environment:'SIMULATOR',implementation:parsed.implementation,request:commandBody(parsed)});
   }
   const {requestId,...parsed}=sendSchema.parse(input);
-  const config=implementationConfig(ctx,c.env,parsed.implementation);
+  const config=implementationConfig(ctx,c.env,parsed);
   const body=commandBody(parsed),fingerprint=await hash(JSON.stringify(parsed));
   const prior=history.find(run=>run.requestId===requestId);
   if(prior){
@@ -251,7 +239,7 @@ simulatorApi.on(['GET','POST'],['/vehicles','/vehicle','/controls','/preview','/
   }
   if(history.length>=100)throw new Failure('SIMULATOR_HISTORY_FULL',409);
   const run:SimulatorRun={requestId,fingerprint,planId:crypto.randomUUID(),commandId:crypto.randomUUID(),implementation:parsed.implementation,
-   vin:parsed.vin,request:body,status:'PENDING',createdAt:Date.now(),stages:{worker:{status:'ok',elapsedMs:0}}};
+   vin:parsed.vin,pythonProfile:parsed.pythonProfile,request:body,status:'PENDING',createdAt:Date.now(),stages:{worker:{status:'ok',elapsedMs:0}}};
   history.unshift(run);
   await lease.save();
   await execute(ctx,config,client,lease,parsed,run);

@@ -11,3 +11,4 @@
 !simulator_*.go
 !simulator_python.py
 !python-*.lock
+!formats.go

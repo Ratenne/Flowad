@@ -26,6 +26,8 @@ type referenceRequest struct {
 	vin, bearer string
 	attempted   atomic.Bool
 	status      atomic.Int32
+	mu          sync.Mutex
+	diagnostics vcpDiagnostics
 }
 type referenceTransport struct {
 	liveOrigin string
@@ -60,6 +62,9 @@ func (t *referenceTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if message.GetSessionInfoRequest() == nil && !run.attempted.CompareAndSwap(false, true) {
 		return nil, denied
 	}
+	run.mu.Lock()
+	run.diagnostics.request(&message)
+	run.mu.Unlock()
 	clone := req.Clone(run.ctx)
 	clone.URL.Scheme, clone.URL.Host = t.local.Scheme, t.local.Host
 	clone.Host = ""
@@ -73,6 +78,20 @@ func (t *referenceTransport) RoundTrip(req *http.Request) (*http.Response, error
 			return nil, denied
 		}
 	}
+	if resp != nil && message.GetSessionInfoRequest() == nil && resp.StatusCode == http.StatusOK {
+		payload, readErr := io.ReadAll(io.LimitReader(resp.Body, 32769))
+		resp.Body.Close()
+		if readErr != nil || len(payload) > 32768 {
+			return nil, denied
+		}
+		resp.Body = io.NopCloser(bytes.NewReader(payload))
+		var reply struct{ Response []byte }
+		if json.Unmarshal(payload, &reply) == nil && len(reply.Response) > 0 {
+			run.mu.Lock()
+			run.diagnostics.response(reply.Response)
+			run.mu.Unlock()
+		}
+	}
 	return resp, err
 }
 
@@ -83,11 +102,17 @@ func newReferenceSender(key protocol.ECDHPrivateKey, c configuration) sender {
 	// hosts the isolated reference adapter. Every dial is mediated by this transport.
 	http.DefaultTransport = t
 	claims := base64.RawStdEncoding.EncodeToString([]byte(`{"aud":[],"sub":"flowad-simulator"}`))
-	return func(ctx context.Context, vin, bearer, wire string) result {
+	return func(ctx context.Context, vin, bearer, wire string) (outcome result) {
 		ctx, cancel := context.WithTimeout(ctx, time.Duration(c.VCPRequestTimeoutMs)*time.Millisecond)
 		defer cancel()
 		id := simulatorID("sim-reference-")
 		run := &referenceRequest{ctx: ctx, vin: vin, bearer: bearer}
+		defer func() {
+			run.mu.Lock()
+			defer run.mu.Unlock()
+			diagnostics := run.diagnostics
+			outcome.VCPDiagnostics = &diagnostics
+		}()
 		t.requests.Store(id, run)
 		defer t.requests.Delete(id)
 		// A fresh handler prevents sharing SDK VIN-keyed caches across test sessions.

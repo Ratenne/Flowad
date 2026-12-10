@@ -47,6 +47,7 @@ type result struct {
 	FailureStage           string           `json:"failureStage,omitempty"`
 	TeslaHTTPStatus        int              `json:"teslaHttpStatus,omitempty"`
 	SignedCommandAttempted bool             `json:"signedCommandAttempted"`
+	VCPDiagnostics         *vcpDiagnostics  `json:"vcpDiagnostics,omitempty"`
 	Response               *commandResponse `json:"response,omitempty"`
 }
 type commandResponse struct {
@@ -60,6 +61,7 @@ type service struct {
 	instance    string
 	keyStatus   string
 	send        sender
+	python      map[string]sender
 	mu          sync.Mutex
 	nonces      map[string]time.Time
 	slots       chan struct{}
@@ -123,9 +125,21 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.write(w, 200, map[string]bool{"ok": true})
 		return
 	}
-	capability := r.Method == http.MethodGet && (r.URL.Path == "/capabilities" ||
-		s.config.SimulatorEnabled && (r.URL.Path == "/capabilities/sdk-version" || r.URL.Path == "/capabilities/environment"))
-	parts := commandPath.FindStringSubmatch(r.URL.Path)
+	path := r.URL.Path
+	send := s.send
+	pythonSDK := ""
+	if strings.HasPrefix(path, "/python/") {
+		version, suffix, found := strings.Cut(strings.TrimPrefix(path, "/python/"), "/")
+		if !found || s.python[version] == nil {
+			s.write(w, 404, result{Error: "PROXY_COMMAND_UNSUPPORTED"})
+			return
+		}
+		pythonSDK = s.config.PythonSDKVersions[version]
+		send, path = s.python[version], "/"+suffix
+	}
+	capability := r.Method == http.MethodGet && (path == "/capabilities" || path == "/capabilities/extended" ||
+		s.config.SimulatorEnabled && (path == "/capabilities/sdk-version" || path == "/capabilities/environment"))
+	parts := commandPath.FindStringSubmatch(path)
 	if !capability && (r.Method != http.MethodPost || parts == nil) {
 		s.write(w, 404, result{Error: "PROXY_COMMAND_UNSUPPORTED"})
 		return
@@ -153,8 +167,11 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if proxyBuild == "" {
 			proxyBuild, commit = build, sdkCommit
 		}
+		if pythonSDK != "" {
+			commit = pythonSDK
+		}
 		environment := s.config.Environment
-		switch r.URL.Path {
+		switch path {
 		case "/capabilities/sdk-version":
 			commit = "simulated-incompatible-sdk"
 		case "/capabilities/environment":
@@ -162,7 +179,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		proof := []string{"capability-v1", nonce, s.instance, proxyBuild, commit, command, s.keyStatus}
 		reply := map[string]string{"protocol": "flowad-waypoints-v1", "instance": s.instance, "build": proxyBuild, "sdkCommit": commit, "command": command, "keyStatus": s.keyStatus}
-		if s.config.Environment == "SIMULATOR" {
+		if s.config.Environment == "SIMULATOR" || path == "/capabilities/extended" || pythonSDK != "" {
 			proof[0] = "capability-v2"
 			proof = append(proof, environment, s.fingerprint)
 			if s.fingerprint != "" {
@@ -174,7 +191,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.write(w, 200, reply)
 		return
 	}
-	if s.send == nil {
+	if send == nil {
 		s.write(w, 503, result{Error: s.keyStatus, FailureStage: "PROXY"})
 		return
 	}
@@ -184,7 +201,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.write(w, 403, result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"})
 		return
 	}
-	wire, err := parseWaypoints(body)
+	wire, err := parseWaypointRequest(body, s.config.ExpectedProxyBuild != s.config.ExpectedPythonBuild || s.config.ExpectedPythonBuild == "")
 	if err != nil || !strings.HasPrefix(bearer, "Bearer ") || len(bearer) <= 7 || len(bearer) > 8192 {
 		s.write(w, 400, result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"})
 		return
@@ -202,16 +219,27 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(timeout)*time.Millisecond)
 	defer cancel()
-	s.write(w, 200, s.send(ctx, parts[1], bearer, wire))
+	s.write(w, 200, send(ctx, parts[1], bearer, wire))
 }
-func parseWaypoints(body []byte) (string, error) {
+func parseWaypoints(body []byte) (string, error) { return parseWaypointRequest(body, false) }
+func parseWaypointRequest(body []byte, direct bool) (string, error) {
 	var input struct {
 		Waypoints string `json:"waypoints"`
+		Format    string `json:"format,omitempty"`
 	}
 	d := json.NewDecoder(strings.NewReader(string(body)))
 	d.DisallowUnknownFields()
 	if d.Decode(&input) != nil || d.Decode(&struct{}{}) != io.EOF {
 		return "", errors.New("invalid JSON")
+	}
+	if input.Format != "" {
+		switch input.Format {
+		case "RAW_COORDINATES", "RAW_ADDRESS", "RAW_WAYPOINTS":
+			if direct {
+				return validateDirectWaypoints(input.Waypoints, input.Format)
+			}
+		}
+		return "", errors.New("unsupported waypoint format")
 	}
 	ids := strings.Split(input.Waypoints, ",")
 	if len(ids) < 1 || len(ids) > 16 {
@@ -307,7 +335,7 @@ func main() {
 		fmt.Println(config.ExpectedProxyBuild, config.ExpectedSDKCommit)
 		return
 	}
-	if len(os.Args) > 2 || len(os.Args) == 2 && (!config.SimulatorEnabled || (os.Args[1] != "reference" && os.Args[1] != "python")) {
+	if len(os.Args) > 2 || len(os.Args) == 2 && (os.Args[1] != "reference" && os.Args[1] != "python") {
 		log.Fatal("unknown command or incompatible Tesla environment")
 	}
 	secretName, keyName, fingerprintName := "TESLA_WAYPOINTS_PROXY_AUTH_SECRET", "TESLA_VCP_KEY_FILE", "TESLA_VCP_PUBLIC_KEY_SHA256"
@@ -336,7 +364,7 @@ func main() {
 	s := &service{config: config, fingerprint: confirmedFingerprint, key: secret, instance: base64.RawURLEncoding.EncodeToString(randBytes()), keyStatus: status, nonces: make(map[string]time.Time), slots: make(chan struct{}, 2)}
 	if key != nil {
 		s.send = newVCPSender(key, config)
-		if config.SimulatorEnabled && len(os.Args) == 2 {
+		if len(os.Args) == 2 {
 			switch os.Args[1] {
 			case "reference":
 				s.config.ExpectedProxyBuild = config.ExpectedReferenceBuild
@@ -344,7 +372,13 @@ func main() {
 			case "python":
 				s.config.ExpectedProxyBuild = config.ExpectedPythonBuild
 				s.config.ExpectedSDKCommit = config.ExpectedPythonSdkVersion
-				s.send = newPythonSender(config, os.Getenv(keyName))
+				s.python = make(map[string]sender)
+				for version, identity := range config.PythonSDKVersions {
+					variant := config
+					variant.ExpectedPythonSdkVersion = identity
+					s.python[version] = newPythonSender(variant, os.Getenv(keyName), version)
+				}
+				s.send = s.python["1.25.0"]
 			}
 		}
 	}

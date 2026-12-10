@@ -24,6 +24,9 @@ export interface Env {
   TESLA_REDIRECT_URI?: string;
   TESLA_COMMAND_PROXY_URL?: string;
   TESLA_WAYPOINTS_PROXY_URL?: string;
+  TESLA_WAYPOINTS_EXTENDED_ENABLED?:string;
+  TESLA_WAYPOINTS_REFERENCE_URL?:string;
+  TESLA_WAYPOINTS_PYTHON_URL?:string;
   TESLA_WAYPOINTS_PROXY_ENABLED?: string;
   TESLA_WAYPOINTS_PROXY_AUTH_SECRET?: string;
   TESLA_MULTI_STOP_MODE?: string; // absent/off, dry-run, enabled (explicit consent still required)
@@ -96,10 +99,11 @@ export interface TrialPlace extends TrialPlaceEvidence {
 }
 export interface WaypointsCommandDiagnostics {
   httpStatus:number|null; result:boolean|null; reason:string|null; elapsedMs:number|null;
+  vcpDiagnostics?:import('./tesla-waypoints-proxy').VCPDiagnostics;
   signedCommandAttempted?:boolean; failureStage?:string;
 }
 export interface WaypointsTrial {
-  placeIds:string[]; vehicleName:string; dryRunApproval?:string; placeEvidenceHash?:string;
+  placeIds:string[]; input?:import('./waypoints-formats').WaypointPoint[]; implementation?:import('./waypoints-formats').WaypointImplementation; pythonProfile?:import('./waypoints-formats').PythonProfile; vehicleName:string; dryRunApproval?:string; placeEvidenceHash?:string;
   diagnostics?:WaypointsCommandDiagnostics;
   proxyState?:{proxySupport:string;proxyBuild?:string};
   observation?:import('./tesla-waypoints-trial').TrialObservation;

@@ -323,3 +323,30 @@ it('cannot use a trial plan ID or approval from the regular surface',async()=>{
  expect(await(await a.post('navigation/waypoints/send',a.approval)).json()).toEqual({error:'PLAN_EXPIRED'});
  expect(commandCalls(fn)).toHaveLength(0);
 });
+
+it('previews and sends direct inputs through the selected authenticated LIVE proxy, with diagnostics',async()=>{
+ const direct=[{kind:'coordinates',value:'37.5000, 127.10'},{kind:'coordinates',value:'37.51,127.2'}];
+ const disabled=await session();
+ expect(await disabled.trial('dry-run',{points:direct})).toEqual({error:'UNSUPPORTED'});
+ const reference='https://waypoints-reference.test',python='https://waypoints-python.test';
+ const a=await session({TESLA_WAYPOINTS_EXTENDED_ENABLED:'true',TESLA_WAYPOINTS_REFERENCE_URL:reference,TESLA_WAYPOINTS_PYTHON_URL:python});
+ const expected={waypoints:'37.5000,127.10,37.51,127.2',format:'RAW_COORDINATES'};
+ const trace={sessionRequests:2,signedActions:1,authMethod:'HMAC',commandBytes:46,responseBytes:28};
+ const upstream=external((url,init)=>{
+  if(url===reference+'/capabilities/extended')return proxyCapability(init,{environment:'LIVE',build:'flowad-vcp-reference-1'});
+  if(url===reference+'/api/1/vehicles/TEST-VIN/command/navigation_waypoints_request'){
+   expect(JSON.parse(String(init?.body))).toEqual(expected);
+   return json({signedCommandAttempted:true,teslaHttpStatus:200,response:{result:true},vcpDiagnostics:trace});
+  }
+  expect(url).toMatch(/tesla\.com\/api\/1\/vehicles\/TEST-VIN$/);
+  return online();
+ });
+ const prefix='navigation/waypoints/';
+ expect(await (await a.post(prefix+'dry-run',{points:direct,implementation:'maps2tesla',pythonProfile:'1.24.0'})).json()).toEqual({error:'UNSUPPORTED_INPUT'});
+ const preview=await (await a.post(prefix+'dry-run',{points:direct,implementation:'tesla-http'})).json() as {planId:string;dryRun:{approval:string}};
+ expect(preview).toMatchObject({dryRun:{body:expected},implementation:'tesla-http',canSend:true});
+ expect(upstream.mock.calls.every(([url])=>String(url).endsWith('/capabilities/extended'))).toBe(true);
+ const result=await (await a.post(prefix+'send',{planId:preview.planId,approval:preview.dryRun.approval,parked:true,acceptRouteReplacement:true})).json();
+ expect(result).toMatchObject({apiStatus:'ACCEPTED',diagnostics:{vcpDiagnostics:trace}});
+ expect(commandCalls(upstream)).toHaveLength(1);
+});

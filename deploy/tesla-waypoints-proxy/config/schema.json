@@ -27,7 +27,8 @@
     "allowedUpstreamOrigins",
     "expectedReferenceBuild",
     "expectedPythonBuild",
-    "expectedPythonSdkVersion"
+    "expectedPythonSdkVersion",
+    "pythonSDKVersions"
   ],
   "properties": {
     "environment": {
@@ -154,6 +155,12 @@
     },
     "expectedPythonSdkVersion": {
       "type": "string"
+    },
+    "pythonSDKVersions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
     }
   }
 }

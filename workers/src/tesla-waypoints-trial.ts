@@ -1,3 +1,5 @@
+import {liveTeslaConfiguration,waypointProxyVariant} from './tesla-config';
+import {waypointBody,waypointImplementation,waypointPoint,pythonProfile} from './waypoints-formats';
 import {probeWaypointsProxy,proxyConfigurationIssue,signedWaypointsTransport,waypointsProxyState} from './tesla-waypoints-proxy';
 import type {Context,Hono} from 'hono';
 import {z} from 'zod';
@@ -71,6 +73,13 @@ function apiStatus(p:TrialPlan){
  if(p.error==='COMMAND_REJECTED')return 'REJECTED';
  return p.error?'API_ERROR':'NOT_SENT';
 }
+function wireFor(trial:WaypointsTrial){
+ return trial.input?{command,body:waypointBody(trial.input,trial.implementation??'custom',trial.pythonProfile)}:
+  waypointNavigationCommand(trial.placeIds);
+}
+function proxyFor(env:Env,trial:Pick<WaypointsTrial,'input'|'implementation'|'pythonProfile'>){
+ return waypointProxyVariant(env,liveTeslaConfiguration(env),trial.implementation??'custom',trial.pythonProfile,!!trial.input);
+}
 function view(p:TrialPlan,s:Session,env:Env){
  const trial=p.waypointsTrial,places=freshPlaces(s);
  const selectedPlaces=trial.placeIds.map(id=>places.find(place=>place.id===id));
@@ -84,11 +93,11 @@ function view(p:TrialPlan,s:Session,env:Env){
   ...(!trial.dryRunApproval||!trial.placeEvidenceHash?['DRY_RUN_REQUIRED']:[]),
   ...(proxy.proxySupport==='SUPPORTED'?[]:[proxy.proxySupport])
  ];
- const wire=waypointNavigationCommand(trial.placeIds);
+ const wire=wireFor(trial),count=trial.input?.length??trial.placeIds.length;
  return {planId:p.id,mode:p.mode,strategy:'WAYPOINTS',command,vehicleName:trial.vehicleName,
-  stopCount:trial.placeIds.length,commandCount:1,schemaValidated:true,wireRequests:[wire],fulfillsSingleRequestGoal:true,
+  stopCount:count,implementation:trial.implementation??'custom',pythonProfile:trial.pythonProfile,commandCount:1,schemaValidated:true,wireRequests:[wire],fulfillsSingleRequestGoal:true,
   roadResults:selectedPlaces.flatMap(place=>place?[placeView(place)]:[]),
-  requestedOrder:trial.placeIds,placeCount:trial.placeIds.length,verifiedCount:trial.placeIds.length,currentVerifiedCount,
+  requestedOrder:trial.input?.map(point=>point.value)??trial.placeIds,placeCount:count,verifiedCount:trial.placeIds.length,currentVerifiedCount,
   dryRun:trial.dryRunApproval?{status:'DRY_RUN_VALIDATED',schemaValidated:true,plannedCommandCount:1,
    ...wire,approval:trial.dryRunApproval}:null,
   expiresAt:p.expires,canSend:blockers.length===0,blockers,pending:p.pending,apiStatus:apiStatus(p),
@@ -129,7 +138,9 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   return p as TrialPlan;
  }
  operation('status',{},async(c,{data:s},vehicle)=>({
-  vehicleName:label(s,vehicle),savedPlaces:freshPlaces(s).map(placeView),liveEnabled:liveEnabled(c.env),
+  vehicleName:label(s,vehicle),extendedEnabled:c.env.TESLA_WAYPOINTS_EXTENDED_ENABLED==='true',
+  implementations:{custom:true,'tesla-http':!!c.env.TESLA_WAYPOINTS_REFERENCE_URL,maps2tesla:!!c.env.TESLA_WAYPOINTS_PYTHON_URL},
+  savedPlaces:freshPlaces(s).map(placeView),liveEnabled:liveEnabled(c.env),
   plan:s.plan?.mode===mode&&s.plan.vehicle===vehicle?view(s.plan as TrialPlan,s,c.env):null
  }));
  operation('search',{query:z.string().trim().min(2).max(150)},async(c,{data:s},_vehicle,{query})=>{
@@ -159,19 +170,25 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   await assessRoads(c.env,s,verified);
   return {roadResults:verified.map(placeView)};
  });
- operation('dry-run',{placeIds},async(c,{data:s},vehicle,input)=>{
+ operation('dry-run',{placeIds:placeIds.optional(),points:z.array(waypointPoint).min(1).max(16).optional(),
+  implementation:waypointImplementation.optional(),pythonProfile:pythonProfile.optional()},async(c,{data:s},vehicle,input)=>{
   if(s.plan?.pending)throw new Failure('DUPLICATE_OR_UNCONFIRMED_COMMAND',409);
   if(s.plan?.mode===mode&&(s.plan.status!=='NOT_SENT'||s.plan.waypointsTrial?.observation))throw new Failure('WAYPOINTS_TRIAL_RESET_REQUIRED',409);
-  const places=freshPlaces(s),matches=input.placeIds.map(id=>places.find(place=>place.id===id));
+  if(!!input.points===!!input.placeIds)throw new Failure('INVALID_REQUEST');
+  const ids=input.placeIds??[];
+  const request={input:input.points,implementation:input.implementation,pythonProfile:input.pythonProfile};
+  if(input.points?.some(point=>point.kind==='place')||input.pythonProfile&&input.implementation!=='maps2tesla')throw new Failure('UNSUPPORTED_INPUT',422);
+  const config=proxyFor(c.env,request);
+  const places=freshPlaces(s),matches=ids.map(id=>places.find(place=>place.id===id));
   const verified=matches.filter((place):place is TrialPlaceEvidence=>!!place);
   const verifiedCount=verified.length;
   // OSRM checks run only on the optional road-check endpoint.
-  const blockers=verifiedCount!==input.placeIds.length?['GOOGLE_PLACE_IDS_REQUIRED']:[];
+  const blockers=verifiedCount!==ids.length?['GOOGLE_PLACE_IDS_REQUIRED']:[];
   const id=crypto.randomUUID();
   if(blockers.length){
    if(s.plan?.mode===mode)delete s.plan;
-   const result={status:'DRY_RUN_BLOCKED',testPlanId:id,strategy:'WAYPOINTS',command,placeCount:input.placeIds.length,
-    verifiedCount,attemptedCommands:0,stopCount:input.placeIds.length,commandCount:0,schemaValidated:false,
+   const result={status:'DRY_RUN_BLOCKED',testPlanId:id,strategy:'WAYPOINTS',command,placeCount:ids.length,
+    verifiedCount,attemptedCommands:0,stopCount:ids.length,commandCount:0,schemaValidated:false,
     wireRequests:[],fulfillsSingleRequestGoal:false,apiStatus:'NOT_SENT',canSend:false,blockers,
     roadResults:verified.map(placeView),
     failureStage:'GOOGLE_PLACE_VALIDATION'};
@@ -179,11 +196,12 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
     testPlanId:id,mode,command,stopCount:result.stopCount,verifiedCount,failureStage:result.failureStage,blockers}));
    return result;
   }
-  const wire=waypointNavigationCommand(input.placeIds),evidence=await placeEvidenceHash(matches);
-  const proxyState=await waypointsProxyState(c.env);
+  const trialInputs={...request,placeIds:ids,vehicleName:label(s,vehicle)};
+  const wire=wireFor(trialInputs),evidence=await (input.points?hash(JSON.stringify(wire)):placeEvidenceHash(matches));
+  const proxyState=await waypointsProxyState(c.env,config);
   const p:TrialPlan={id,mode,vehicle,expires:Math.min(now()+300,...matches.map(p=>p!.expires)),
    stops:[],attempted:0,status:'NOT_SENT',vehicleStatus:'VEHICLE_NOT_CONFIRMED',pending:false,
-   waypointsTrial:{placeIds:input.placeIds,vehicleName:label(s,vehicle),placeEvidenceHash:evidence,proxyState,dryRunApproval:await hash(JSON.stringify([id,vehicle,wire,evidence]))}};
+   waypointsTrial:{...trialInputs,placeEvidenceHash:evidence,proxyState,dryRunApproval:await hash(JSON.stringify([id,vehicle,wire,evidence]))}};
   s.plan=p;
   audit(p,s,c.env);
   return view(p,s,c.env);
@@ -195,12 +213,12 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   if(p.status!=='NOT_SENT'||p.pending||t.observation)throw new Failure('DUPLICATE_OR_UNCONFIRMED_COMMAND',409);
   const places=freshPlaces(s),matches=t.placeIds.map(id=>places.find(place=>place.id===id));
   if(matches.some(place=>!place))throw new Failure('GOOGLE_PLACE_IDS_REQUIRED');
-  if(!t.placeEvidenceHash||t.placeEvidenceHash!==await placeEvidenceHash(matches))throw new Failure('DRY_RUN_REQUIRED',409);
+  const wire=wireFor(t);
+  if(!t.placeEvidenceHash||t.placeEvidenceHash!==await (t.input?hash(JSON.stringify(wire)):placeEvidenceHash(matches)))throw new Failure('DRY_RUN_REQUIRED',409);
   if(t.dryRunApproval!==input.approval)throw new Failure('WAYPOINTS_TRIAL_APPROVAL_REQUIRED',403);
   if(t.proxyState?.proxySupport!=='SUPPORTED')throw new Failure(t.proxyState?.proxySupport??'DRY_RUN_REQUIRED');
-  const proxy=await probeWaypointsProxy(c.env);
+  const proxy=await probeWaypointsProxy(c.env,proxyFor(c.env,t));
   t.proxyState={proxySupport:proxy.proxySupport,proxyBuild:proxy.proxyBuild};
-  const wire=waypointNavigationCommand(t.placeIds);
   const client=new TeslaClient(c.env,l),path='/api/1/vehicles/'+encodeURIComponent(s.vehicles[vehicle]);
   const diagnostics:NonNullable<WaypointsTrial['diagnostics']>={httpStatus:null,result:null,reason:null,elapsedMs:null};
   t.diagnostics=diagnostics;

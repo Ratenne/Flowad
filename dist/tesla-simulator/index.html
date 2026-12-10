@@ -83,6 +83,7 @@
                 <option value="custom">Flowad Custom Go</option><option value="tesla-http">Tesla HTTP Reference</option>
                 <option value="maps2tesla">Maps2Tesla Python</option>
               </select></label>
+              <label id="python-profile-field" hidden>Maps2Tesla SDK<select id="python-profile"><option value="1.24.0">1.24.0</option><option value="1.25.0" selected>1.25.0</option></select></label>
               <label>전송 방식<select id="transport"><option value="signed">VCP 서명</option><option value="rest">Fleet REST</option></select></label>
               <label>Proxy 장애 시나리오<select id="proxy-fault">
                 <option value="normal">정상</option><option value="bad-proxy-hmac">잘못된 Proxy HMAC</option>
@@ -97,6 +98,20 @@
               <button type="button" id="compare">명령 비교</button>
             </div>
           </form>
+          <details class="comparison">
+            <summary>프록시별 지원 항목</summary>
+            <table>
+              <thead><tr><th scope="col">테스트 항목</th><th scope="col">Flowad Custom</th><th scope="col">Tesla HTTP Reference</th><th scope="col">Maps2Tesla Python</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Google Place ID</th><td>O</td><td>O</td><td>O</td></tr>
+                <tr><th scope="row">위도·경도 직접 전달</th><td>O</td><td>O</td><td>—</td></tr>
+                <tr><th scope="row">주소 문자열 직접 전달</th><td>O</td><td>O</td><td>—</td></tr>
+                <tr><th scope="row">Raw WAYPOINTS 문자열</th><td>O</td><td>O</td><td>—</td></tr>
+                <tr><th scope="row">SDK 버전 선택</th><td>—</td><td>—</td><td>O</td></tr>
+                <tr><th scope="row">VCP 상세 진단</th><td>O</td><td>O</td><td>O</td></tr>
+              </tbody>
+            </table>
+          </details>
           <p id="run-status" role="status"></p>
           <div class="comparison" id="comparison" hidden>
             <table>

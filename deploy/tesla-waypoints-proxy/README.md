@@ -4,6 +4,20 @@
 
 Smart Routes의 장소 ID 직렬화, Bearer 토큰 전달 및 별도 Go 프록시 구성을 참고했다. Flowad는 검토한 PR #443의 `281b3a70caaef258e2f7dfe0136a2a192b8cb017`에 고정하고 SDK의 Protobuf, 세션과 명령 서명 구현을 사용한다. 2026-12-06 확인 기준 공식 v0.4.1에는 WAYPOINTS 명령이 없고 PR은 열려 있다. SDK 라이선스는 이미지에도 포함한다. Flowad 실차에서 방문 순서, 최종 목적지와 자동 시작 동작은 사용자가 확인한다. [Smart Routes](https://github.com/Briochorama/tesla-smart-routes) · [Go 애드온](https://github.com/Briochorama/tesla-smart-routes-addon) · [SDK 릴리스](https://github.com/teslamotors/vehicle-command/releases) · [PR #443](https://github.com/teslamotors/vehicle-command/pull/443) · [라이선스](TESLA-SDK-LICENSE)
 
+## Python 단독 실차 시험
+
+`test_waypoints_vcp.py`는 기본으로 선택한 케이스의 JSON을 출력합니다. 실전송은 Python 3.13과 아래 고정 버전을 사용합니다. `TESLA_ACCESS_TOKEN`, `TESLA_VIN`, `TESLA_PRIVATE_KEY_PATH`는 환경 변수로 제공하고 정차 상태에서 `--send`를 명시합니다. 연결 대상은 기존 LIVE 설정의 Fleet API이며 차량에 등록된 가상 키와 `vehicle_cmds` 권한이 필요합니다.
+
+```sh
+cd deploy/tesla-waypoints-proxy
+python3.13 -m venv .venv
+.venv/bin/pip install tesla-fleet-api==1.25.0 tesla-protocol==6.3.2 protobuf==7.36.2
+.venv/bin/python test_waypoints_vcp.py CASE_2_WITH_TRIP_PLAN
+.venv/bin/python test_waypoints_vcp.py CASE_2_WITH_TRIP_PLAN --send
+```
+
+`CASE_1_LANDMARK_SINGLE`, `CASE_2_WITH_TRIP_PLAN`, `CASE_3_COORDINATE_REFID` 중 하나씩 실행합니다. Place ID를 Google에서 확인하고 필요하면 `--waypoints`로 전체 문자열을 지정합니다. 스크립트에 표시된 `teslaHttpStatus`는 Fleet API의 HTTP 응답입니다. `signedCommandAttempted`가 false라면 세션 단계까지만 진행된 것입니다. 차량 화면 관찰 항목은 [비교 시험 문서](../../TESLA_MULTI_NAVIGATION.md#vcp-90-비교-시험)에 있습니다.
+
 ## 프록시 경계
 
 외부 요청은 호스트의 HTTPS에서 종료한다. 프록시는 하나의 WAYPOINTS POST만 허용하며 본문, 토큰 해시, 경로, 시각, nonce와 인스턴스 식별자를 HMAC으로 검증한다. 명령에 앞서 서명된 `/capabilities`로 설치 버전, 명령 지원 및 키 일치를 확인한다. 워커 시계와 호스트 시계는 동기화해야 한다. 단일 활성 인스턴스를 사용한다. 네트워크에는 고정된 Tesla Fleet NA 주소를 사용한다. 이 주소는 기존 Flowad의 OAuth 대상과 일치한다.

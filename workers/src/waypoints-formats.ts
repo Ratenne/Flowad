@@ -3,6 +3,9 @@ import {Failure} from './utils';
 
 export const waypointImplementation=z.enum(['custom','tesla-http','maps2tesla']);
 export const pythonProfile=z.enum(['1.24.0','1.25.0']);
+export const vcpTrialCase=z.enum(['CASE_1_LANDMARK_SINGLE','CASE_2_WITH_TRIP_PLAN','CASE_3_COORDINATE_REFID']);
+export type VcpTrialCase=z.infer<typeof vcpTrialCase>;
+export const coordinateRefIds=['37.554599,126.971647','37.460191,126.440696'] as const;
 export const waypointPoint=z.object({kind:z.enum(['place','coordinates','address','raw']),value:z.string().min(1).max(4096)}).strict();
 export type WaypointImplementation=z.infer<typeof waypointImplementation>;
 export type PythonProfile=z.infer<typeof pythonProfile>;

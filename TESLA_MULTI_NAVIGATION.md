@@ -22,6 +22,22 @@
 
 기존 Google Places, D1, OSRM과 Tesla 구성을 재사용합니다. 시험 Text Search Pro와 Place Details Pro는 호출 종류별 일 10건·월 300건으로 제한합니다. 각 SKU의 공개 무료 한도는 월 5,000건이며 과금 계정의 합산 사용량이 적용됩니다. Dry Run은 Tesla를 호출하지 않습니다. 실전송은 Tesla 온라인 확인과 WAYPOINTS 명령을 각각 최대 한 건 사용합니다. [Google 가격표](https://developers.google.com/maps/billing-and-pricing/pricing) · [Tesla 사용 및 과금](https://developer.tesla.com/docs/fleet-api/billing-and-limits)
 
+### VCP 90 비교 시험
+
+시험 화면의 **VCP 90 비교 시험**에서 한 케이스씩 선택합니다. 아래 Place ID는 제공된 시험 후보입니다. 1·2번은 Dry Run에서 Google에 다시 조회한 장소명과 주소를 확인하고 필요하면 ID를 고쳐서 실행합니다.
+
+| 케이스 | 전송 내용 |
+| --- | --- |
+| `CASE_1_LANDMARK_SINGLE` | 서울역 Place ID 1개 |
+| `CASE_2_WITH_TRIP_PLAN` | 서울역 → 인천국제공항 Place ID와 출발 SOE 80%, 도착 SOE 50% |
+| `CASE_3_COORDINATE_REFID` | `refId:37.554599,126.971647,refId:37.460191,126.440696` |
+
+Flowad Custom을 기본 사용합니다. `TESLA_WAYPOINTS_EXTENDED_ENABLED=true`와 `TESLA_WAYPOINTS_PYTHON_URL`이 설정된 환경에서는 Maps2Tesla Python 1.24.0 또는 1.25.0을 선택할 수 있습니다. 비교 시험을 지원하는 Worker와 프록시가 필요합니다. Dry Run에는 서명할 값이 표시됩니다. 좌표 케이스의 `format`은 프록시가 입력을 검증할 때 사용하며 VCP 메시지에는 `waypoints`만 담깁니다. [Tesla VCP PR #443](https://github.com/teslamotors/vehicle-command/pull/443)
+
+정차 상태에서 Dry Run → 전송 동의 → 전송을 진행합니다. 지도와 경유지 목록을 확인하고 내비게이션 검색창의 최근 목적지와 제안된 경로도 확인합니다. **실차 결과 기록**과 **테스트 결과 JSON 복사**로 케이스, 전송 경로, Tesla 명령 HTTP 상태와 화면 관찰을 함께 남긴 뒤 초기화합니다. 세 번 모두 HTTP 200이고 화면 변화가 없으면 해당 차량·펌웨어·입력 조합에서 반영을 관찰하지 못한 것으로 기록합니다.
+
+Python 단독 실행 방법은 [프록시 문서](deploy/tesla-waypoints-proxy/README.md#python-단독-실차-시험)를 참조하세요.
+
 ## GPS 단계별 실차 검증 기록
 
 아래는 보존한 이전 동작입니다. 화면과 서버 테스트 진입점을 비활성화했습니다. 기존 GPS 시험에서 첫 목적지의 길 안내 시작과 후속 장소의 경유지 추가에 각기 사용자 조작이 필요했습니다. 숫자 order가 최종 경유지 배치에 미치는 영향은 미확인입니다.

@@ -60,9 +60,9 @@ func serve(s *service, r *http.Request) *httptest.ResponseRecorder {
 func TestAuthenticatedAllowlistAndReplay(t *testing.T) {
 	s := testSigner()
 	calls := 0
-	s.send = func(_ context.Context, vin, bearer, waypoints string) result {
+	s.send = func(_ context.Context, vin, bearer string, request waypointRequest) result {
 		calls++
-		if vin != sampleVIN || bearer != "Bearer mock-oauth" || waypoints != sampleOrder {
+		if vin != sampleVIN || bearer != "Bearer mock-oauth" || request.Waypoints != sampleOrder || request.TripPlan != nil {
 			t.Fatal("proxy changed signed command input")
 		}
 		return result{Response: &commandResponse{Result: true}, SignedCommandAttempted: true}
@@ -125,6 +125,33 @@ func TestParseWaypoints(t *testing.T) {
 		`{"waypoints":"refId:TestGooglePlaceB,other:TestGooglePlaceA"}`, `{"waypoints":"refId:TooShort"}`} {
 		if _, err := parseWaypoints([]byte(value)); err == nil {
 			t.Fatal("unexpected input accepted")
+		}
+	}
+}
+func TestParseVCPTrialRequests(t *testing.T) {
+	const coordinateBody = `{"waypoints":"refId:37.554599,126.971647,refId:37.460191,126.440696","format":"COORDINATE_REFIDS"}`
+	req, err := parseWaypointRequest([]byte(coordinateBody), false, true)
+	if err != nil || req.Waypoints != "refId:37.554599,126.971647,refId:37.460191,126.440696" || req.TripPlan != nil {
+		t.Fatalf("coordinate refIds not preserved: %v", err)
+	}
+	const tripBody = `{"waypoints":"refId:TestGooglePlaceA,refId:TestGooglePlaceB","trip_plan_options":{"destination_start_soe":80,"destination_arrival_soe":50}}`
+	req, err = parseWaypointRequest([]byte(tripBody), false, true)
+	if err != nil || req.TripPlan == nil || *req.TripPlan != (tripPlanOptions{StartSOE: 80, ArrivalSOE: 50}) {
+		t.Fatalf("trip plan not preserved: %v", err)
+	}
+	for _, body := range []string{coordinateBody, tripBody} {
+		if _, err := parseWaypoints([]byte(body)); err == nil {
+			t.Fatal("legacy parser accepted a trial request")
+		}
+	}
+	for _, body := range []string{
+		strings.Replace(coordinateBody, "37.554599", "91", 1),
+		strings.Replace(coordinateBody, ",refId:", ",", 1),
+		strings.Replace(tripBody, ":80", ":101", 1),
+		strings.Replace(tripBody, ",refId:TestGooglePlaceB", "", 1),
+	} {
+		if _, err := parseWaypointRequest([]byte(body), true, true); err == nil {
+			t.Fatal("accepted invalid trial request")
 		}
 	}
 }

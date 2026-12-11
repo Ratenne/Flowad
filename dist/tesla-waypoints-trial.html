@@ -28,6 +28,21 @@
     </form>
   </section>
   <div id="trial" hidden>
+    <section id="vcpCases" hidden>
+      <h2>VCP 90 비교 시험</h2>
+      <label>시험 케이스<select id="vcpCase">
+        <option value="">일반 경유지 시험</option>
+        <option value="CASE_1_LANDMARK_SINGLE">1. 서울역 Place ID 1개</option>
+        <option value="CASE_2_WITH_TRIP_PLAN">2. 서울역 → 인천국제공항 · 출발 80%, 도착 50%</option>
+        <option value="CASE_3_COORDINATE_REFID">3. 서울역 → 인천국제공항 · 좌표 refId</option>
+      </select></label>
+      <div id="vcpPlaceFields" hidden>
+        <label>서울역 Place ID <input id="vcpStation" maxlength="512" value="ChIJ4924d66ifDUR3iJ8r08f0E8"></label>
+        <label id="vcpAirportLabel">인천국제공항 Place ID <input id="vcpAirport" maxlength="512" value="ChIJ_x5G5sGaezUR5b5r8c8X0E8"></label>
+        <p>기본값은 시험 후보입니다. <a target="_blank" rel="noopener noreferrer" href="https://developers.google.com/maps/documentation/javascript/examples/places-placeid-finder">Google Place ID Finder</a>에서 최신 ID를 확인할 수 있습니다.</p>
+        <p id="vcpVerifiedPlaces" aria-live="polite"></p>
+      </div>
+    </section>
     <section id="extendedWaypoints" hidden>
       <h2>전송 형식</h2>
       <label>프록시<select id="waypointProxy">
@@ -36,7 +51,7 @@
       <label id="waypointSdkLabel" hidden>Maps2Tesla SDK<select id="waypointSdk">
         <option value="1.24.0">1.24.0</option><option value="1.25.0" selected>1.25.0</option>
       </select></label>
-      <label>입력 형식<select id="waypointFormat">
+      <label id="waypointFormatLabel">입력 형식<select id="waypointFormat">
         <option value="place">Google Place ID</option><option value="coordinates">위도·경도 직접 전달</option>
         <option value="address">주소 문자열 직접 전달</option><option value="raw">Raw WAYPOINTS 문자열</option>
       </select></label>
@@ -76,6 +91,7 @@
     </section>
     <section id="record" hidden>
       <h2 id="recordTitle">실차 결과 기록</h2>
+      <p id="vcpObservationHint" hidden>지도와 경유지 목록을 확인하세요. 화면에 변화가 없으면 내비게이션 검색창을 열어 최근 목적지와 제안된 경로도 확인하세요.</p>
       <form id="observation">
         <label id="scenarioLabel">시험 시나리오 <select id="scenario" name="scenario">
           <option value="TWO_NO_ROUTE">1. 활성 경로 없이 장소 2개</option>

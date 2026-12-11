@@ -45,6 +45,47 @@ async function prepared(overrides:Partial<Env>={},data:Partial<Session>={}){
 }
 const commandCalls=(fn:ReturnType<typeof setupUpstream>)=>fn.mock.calls.filter(([url])=>String(url).includes('/command/'));
 
+it.each([
+ ['CASE_1_LANDMARK_SINGLE',[ids[0]],{waypoints:'refId:'+ids[0]}],
+ ['CASE_2_WITH_TRIP_PLAN',ids.slice(0,2),{waypoints:'refId:'+ids[0]+',refId:'+ids[1],
+  trip_plan_options:{destination_start_soe:80,destination_arrival_soe:50}}],
+ ['CASE_3_COORDINATE_REFID',[],{waypoints:'refId:37.554599,126.971647,refId:37.460191,126.440696',format:'COORDINATE_REFIDS'}]
+] as const)('previews and sends exactly the approved payload for %s through Go and Python',async(vcpCase,placeIds,body)=>{
+ const python='https://waypoints-python.test';
+ for(const implementation of ['custom','maps2tesla']){
+  const usePython=implementation==='maps2tesla',origin=usePython?python+'/python/1.25.0':proxyOrigin;
+  const fn=external((url,init)=>{
+   if(url===origin+'/capabilities/vcp-trial')return proxyCapability(init,{environment:'LIVE',...(usePython?
+    {build:'flowad-vcp-maps2tesla-1',sdkCommit:'1.25.0@6.3.2@7.36.2'}:{})});
+   if(url.includes('/v1/places/'))return json(place(new URL(url).pathname.split('/').at(-1)!));
+   if(url.startsWith(origin+'/api/1/vehicles/')&&url.endsWith('/command/navigation_waypoints_request'))return accepted();
+   expect(url).toMatch(/tesla\.com\/api\/1\/vehicles\/TEST-VIN$/);
+   return online();
+  });
+  const a=await session(usePython?{TESLA_WAYPOINTS_EXTENDED_ENABLED:'true',TESLA_WAYPOINTS_PYTHON_URL:python}:{});
+  const draft={vcpCase,placeIds,implementation};
+  expect(await (await a.post('navigation/waypoints/dry-run',draft)).json()).toEqual({error:'INVALID_REQUEST'});
+  if(placeIds.length)expect(await a.trial('dry-run',draft)).toMatchObject({canSend:false,blockers:['GOOGLE_PLACE_IDS_REQUIRED']});
+  for(const placeId of placeIds)await a.trial('verify',{placeId});
+  const p=await a.trial('dry-run',draft) as {planId:string;dryRun:{approval:string}};
+  expect(p).toMatchObject({vcpCase,canSend:true,attemptedCommands:0,dryRun:{body,plannedCommandCount:1}});
+  expect(await a.trial('status')).toMatchObject({plan:{vcpCase,dryRun:{body}}});
+  expect(commandCalls(fn)).toHaveLength(0);
+  expect(await a.trial('send',{planId:p.planId,approval:p.dryRun.approval,parked:true,acceptRouteReplacement:true})).toMatchObject({
+   vcpCase,apiStatus:'ACCEPTED',vehicleConfirmation:'VEHICLE_NOT_CONFIRMED',diagnostics:{httpStatus:200}});
+  expect(commandCalls(fn)).toEqual([[origin+'/api/1/vehicles/TEST-VIN/command/navigation_waypoints_request',
+   expect.objectContaining({method:'POST',body:JSON.stringify(body)})]]);
+ }
+});
+
+it('blocks case approval if the deployed proxy lacks the VCP trial capability',async()=>{
+ const a=await session();
+ const fn=external(()=>json({},404));
+ expect(await a.trial('dry-run',{vcpCase:'CASE_3_COORDINATE_REFID'})).toMatchObject({
+  canSend:false,apiStatus:'NOT_SENT',blockers:['PROXY_COMMAND_UNSUPPORTED']});
+ expect(commandCalls(fn)).toHaveLength(0);
+});
+
 it('retires every GPS test route and keeps the new routes gated by HTTPS, CSRF, permissions and tester access',async()=>{
  const fn=setupUpstream(),a=await session({TESLA_GPS_TRIAL_ENABLED:'true'});
  for(const action of ['status','prepare','send','report','stop','reset'])

@@ -54,7 +54,8 @@ export async function probeWaypointsProxy(env:Env,config=liveTeslaConfiguration(
  if(invalid)throw new Failure(invalid,503);
  const origin=new URL(config.waypointsProxyOrigin!).origin,key=await crypto.subtle.importKey('raw',from64(proxySecret(env,config)!),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
  if(fault!=='normal'&&config.environment!=='SIMULATOR')throw new Failure('PROXY_NOT_CONFIGURED',503);
- const path=(config.proxyPathPrefix??'')+'/capabilities'+(['sdk-version','environment'].includes(fault)?'/'+fault:config.extendedCapability?'/extended':''),requestNonce=nonce();
+ const capability=['sdk-version','environment'].includes(fault)?fault:config.vcpTrialCapability?'vcp-trial':config.extendedCapability?'extended':'';
+ const path=(config.proxyPathPrefix??'')+'/capabilities'+(capability?'/'+capability:''),requestNonce=nonce();
  let request;
  try{
   const headers=await signedHeaders(key,'GET',path,'','','',requestNonce);

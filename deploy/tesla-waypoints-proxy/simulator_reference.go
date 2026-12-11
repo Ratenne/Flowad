@@ -102,7 +102,7 @@ func newReferenceSender(key protocol.ECDHPrivateKey, c configuration) sender {
 	// hosts the isolated reference adapter. Every dial is mediated by this transport.
 	http.DefaultTransport = t
 	claims := base64.RawStdEncoding.EncodeToString([]byte(`{"aud":[],"sub":"flowad-simulator"}`))
-	return func(ctx context.Context, vin, bearer, wire string) (outcome result) {
+	return func(ctx context.Context, vin, bearer string, request waypointRequest) (outcome result) {
 		ctx, cancel := context.WithTimeout(ctx, time.Duration(c.VCPRequestTimeoutMs)*time.Millisecond)
 		defer cancel()
 		id := simulatorID("sim-reference-")
@@ -121,7 +121,7 @@ func newReferenceSender(key protocol.ECDHPrivateKey, c configuration) sender {
 			return result{Error: "COMMAND_REJECTED", FailureStage: "PROXY"}
 		}
 		handler.Timeout = time.Duration(c.VCPRequestTimeoutMs) * time.Millisecond
-		body, _ := json.Marshal(map[string]string{"waypoints": wire})
+		body, _ := json.Marshal(map[string]string{"waypoints": request.Waypoints})
 		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/1/vehicles/"+vin+"/command/"+command, bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+id+"."+claims+".simulator")

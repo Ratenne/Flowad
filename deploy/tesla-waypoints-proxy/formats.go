@@ -12,6 +12,22 @@ import (
 var decimal = regexp.MustCompile(`^[+-]?(?:[0-9]{1,3}(?:\.[0-9]+)?|\.[0-9]+)$`)
 var separator = regexp.MustCompile(` *[,;|:] *`)
 
+func validateCoordinateRefIDs(wire string) error {
+	tokens := strings.SplitN(wire, ",", 5)
+	if len(tokens) != 4 || !strings.HasPrefix(tokens[0], "refId:") || !strings.HasPrefix(tokens[2], "refId:") {
+		return errors.New("expected two coordinate refIds")
+	}
+	tokens[0] = strings.TrimPrefix(tokens[0], "refId:")
+	tokens[2] = strings.TrimPrefix(tokens[2], "refId:")
+	for _, token := range tokens {
+		if !decimal.MatchString(token) {
+			return errors.New("invalid coordinate refId")
+		}
+	}
+	_, err := validateDirectWaypoints(strings.Join(tokens, ","), "RAW_COORDINATES")
+	return err
+}
+
 func validateDirectWaypoints(wire, format string) (string, error) {
 	invalid := errors.New("invalid experimental WAYPOINTS")
 	if len(wire) > 4096 || strings.TrimSpace(wire) == "" || strings.ContainsFunc(wire, func(r rune) bool {

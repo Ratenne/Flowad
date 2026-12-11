@@ -38,9 +38,16 @@ const fetch=async(url,init)=>{
   if(action==='verify')return {place:places.find(p=>p.id===body.placeId)};
   if(action==='road-check')return {roadResults:places.map(p=>({...p,access:undefined,roadAccess:'ROAD_ACCESS_UNAVAILABLE',roadAccessStatus:'NOT_VERIFIED'}))};
   if(action==='dry-run'){
+   const bodyByCase={
+    CASE_1_LANDMARK_SINGLE:{waypoints:'refId:'+places[0].id},
+    CASE_2_WITH_TRIP_PLAN:{waypoints:'refId:'+places[0].id+',refId:'+places[1].id,
+     trip_plan_options:{destination_start_soe:80,destination_arrival_soe:50}},
+    CASE_3_COORDINATE_REFID:{waypoints:'refId:37.554599,126.971647,refId:37.460191,126.440696',format:'COORDINATE_REFIDS'}
+   };
    serverPlan={planId:'test-plan',command:'navigation_waypoints_request',vehicleName:'시험 차량',apiStatus:'NOT_SENT',
-    attemptedCommands:0,canSend:true,expiresAt:Date.now()/1000+300,placeCount:2,verifiedCount:2,requestedOrder:body.placeIds,
-    dryRun:{approval:'test-approval',plannedCommandCount:1,body:{waypoints:body.placeIds.map(id=>'refId:'+id).join(',')}}};
+    vcpCase:body.vcpCase,attemptedCommands:0,canSend:true,expiresAt:Date.now()/1000+300,
+    placeCount:body.placeIds.length,verifiedCount:body.placeIds.length,requestedOrder:body.placeIds,
+    dryRun:{approval:'test-approval',plannedCommandCount:1,body:bodyByCase[body.vcpCase]??{waypoints:body.placeIds.map(id=>'refId:'+id).join(',')}}};
    return serverPlan;
   }
   if(action==='send')return {...serverPlan,apiStatus:'ACCEPTED',attemptedCommands:1,canSend:false,pending:true};
@@ -111,6 +118,35 @@ assert.equal(calls.filter(c=>c.action==='send').length,2);
 assert.equal(calls.filter(c=>c.action==='road-check').length,1);
 console.log('PASS: road lookup only runs on request and its failure does not block WAYPOINTS consent or send.');
 
+await submit('observation',{scenario:'OTHER',behaviors:['NO_CHANGE']});
+await nodes.reset.onclick();
+nodes.vcpStation.value=places[0].id;
+nodes.vcpAirport.value=places[1].id;
+for(const [vcpCase,placeIds,preview] of [
+ ['CASE_1_LANDMARK_SINGLE',[places[0].id],/refId:fixture_place_aaa/],
+ ['CASE_2_WITH_TRIP_PLAN',places.map(p=>p.id),/"destination_arrival_soe": 50/],
+ ['CASE_3_COORDINATE_REFID',[],/refId:37\.554599,126\.971647,refId:37\.460191,126\.440696/]
+]){
+ const initial=calls.length;
+ nodes.vcpCase.value=vcpCase;nodes.vcpCase.change();
+ assert.equal(nodes.vcpCases.hidden,false);
+ assert.equal(nodes.verifiedPlaceSection.hidden,true);
+ assert.equal(nodes.dry.disabled,false);
+ await nodes.dry.onclick();
+ assert.deepEqual(calls.slice(initial).filter(c=>c.action==='verify').map(c=>[c.body.placeId,c.body.refreshDetails]),placeIds.map(id=>[id,true]));
+ assert.deepEqual(calls.at(-1).body,{accessCode:'test-code',vcpCase,placeIds});
+ assert.match(nodes.wire.textContent,preview);
+ assert.equal(nodes.send.disabled,true);
+ nodes.consent.checked=true;nodes.consent.onchange();
+ nodes.send.onclick();await settle();
+ await submit('observation',{behaviors:['RECENT_DESTINATION']});
+ assert.equal(calls.at(-1).body.observation.scenario,'OTHER');
+ await nodes.copy.onclick();
+ assert.equal(JSON.parse(copied.at(-1)).vcpCase,vcpCase);
+ await nodes.reset.onclick();
+}
+console.log('PASS: VCP cases, Place ID refresh, consent, observation, JSON export and next case.');
+
 const normalNodes=Object.fromEntries(Object.keys(nodes).map(id=>[id,new Element()]));
 const normal=vm.createContext({signedWaypointMessages,
  location:{pathname:'/flowad/tesla-waypoints.html',hash:'#stop=Sejong+Center&stop=DDP'},
@@ -122,6 +158,7 @@ vm.runInContext(script,normal);
 await settle();
 assert.equal(normalNodes.unlock.hidden,true);
 assert.equal(normalNodes.trial.hidden,false);
+assert.equal(normalNodes.vcpCases.hidden,true);
 assert.equal(normalNodes.heading.textContent,'Tesla 경유지 보내기');
 assert.equal(normalNodes.courseSearchButtons.children.length,2);
 for(const item of places){

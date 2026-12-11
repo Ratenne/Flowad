@@ -149,7 +149,7 @@ func (t statusTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 func newVCPSender(key protocol.ECDHPrivateKey, config configuration) sender {
 	transport := &http.Transport{TLSHandshakeTimeout: time.Duration(config.TLSHandshakeTimeoutMs) * time.Millisecond, MaxIdleConnsPerHost: 2, IdleConnTimeout: 25 * time.Second}
 	client := &http.Client{Transport: transport, Timeout: time.Duration(config.VCPRequestTimeoutMs) * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return func(ctx context.Context, vin, bearer, waypoints string) (reply result) {
+	return func(ctx context.Context, vin, bearer string, request waypointRequest) (reply result) {
 		diagnostics := &vcpDiagnostics{}
 		defer func() { reply.VCPDiagnostics = diagnostics }()
 		conn := &fleetConnector{diagnostics: diagnostics, origin: config.FleetAPIOrigin, client: client, vin: vin, bearer: bearer, inbox: make(chan []byte, connector.BufferSize)}
@@ -164,7 +164,11 @@ func newVCPSender(key protocol.ECDHPrivateKey, config configuration) sender {
 		if err != nil {
 			return normalized(err, false, int(conn.status.Load()), "VCP_SESSION")
 		}
-		err = car.NavigateToWaypoints(ctx, waypoints)
+		if opts := request.TripPlan; opts != nil {
+			err = car.NavigateToWaypointsWithOptions(ctx, request.Waypoints, opts.StartSOE, opts.ArrivalSOE)
+		} else {
+			err = car.NavigateToWaypoints(ctx, request.Waypoints)
+		}
 		if err != nil {
 			return normalized(err, conn.attempted.Load(), int(conn.status.Load()), "TESLA_COMMAND")
 		}

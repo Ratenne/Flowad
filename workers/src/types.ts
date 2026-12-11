@@ -105,7 +105,7 @@ export interface WaypointsCommandDiagnostics {
   signedCommandAttempted?:boolean; failureStage?:string;
 }
 export interface WaypointsTrial {
-  placeIds:string[]; input?:import('./waypoints-formats').WaypointPoint[]; implementation?:import('./waypoints-formats').WaypointImplementation; pythonProfile?:import('./waypoints-formats').PythonProfile; vehicleName:string; dryRunApproval?:string; placeEvidenceHash?:string;
+  placeIds:string[]; input?:import('./waypoints-formats').WaypointPoint[]; implementation?:import('./waypoints-formats').WaypointImplementation; pythonProfile?:import('./waypoints-formats').PythonProfile; vcpCase?:import('./waypoints-formats').VcpTrialCase; vehicleName:string; dryRunApproval?:string; placeEvidenceHash?:string;
   diagnostics?:WaypointsCommandDiagnostics;
   proxyState?:import('./tesla-waypoints-proxy').ProxyState;
   observation?:import('./tesla-waypoints-trial').TrialObservation;

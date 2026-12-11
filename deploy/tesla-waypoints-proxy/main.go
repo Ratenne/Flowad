@@ -53,7 +53,16 @@ type result struct {
 type commandResponse struct {
 	Result bool `json:"result"`
 }
-type sender func(context.Context, string, string, string) result
+type tripPlanOptions struct {
+	StartSOE   int32 `json:"destination_start_soe"`
+	ArrivalSOE int32 `json:"destination_arrival_soe"`
+}
+type waypointRequest struct {
+	Waypoints string           `json:"waypoints"`
+	Format    string           `json:"format,omitempty"`
+	TripPlan  *tripPlanOptions `json:"trip_plan_options,omitempty"`
+}
+type sender func(context.Context, string, string, waypointRequest) result
 type service struct {
 	fingerprint string
 	config      configuration
@@ -137,7 +146,9 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		pythonSDK = s.config.PythonSDKVersions[version]
 		send, path = s.python[version], "/"+suffix
 	}
+	vcpTrial := s.config.ExpectedProxyBuild == "" || s.config.ExpectedProxyBuild != s.config.ExpectedReferenceBuild
 	capability := r.Method == http.MethodGet && (path == "/capabilities" || path == "/capabilities/extended" ||
+		vcpTrial && path == "/capabilities/vcp-trial" ||
 		s.config.SimulatorEnabled && (path == "/capabilities/sdk-version" || path == "/capabilities/environment"))
 	parts := commandPath.FindStringSubmatch(path)
 	if !capability && (r.Method != http.MethodPost || parts == nil) {
@@ -179,7 +190,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		proof := []string{"capability-v1", nonce, s.instance, proxyBuild, commit, command, s.keyStatus}
 		reply := map[string]string{"protocol": "flowad-waypoints-v1", "instance": s.instance, "build": proxyBuild, "sdkCommit": commit, "command": command, "keyStatus": s.keyStatus}
-		if s.config.Environment == "SIMULATOR" || path == "/capabilities/extended" || pythonSDK != "" {
+		if s.config.Environment == "SIMULATOR" || path == "/capabilities/extended" || path == "/capabilities/vcp-trial" || pythonSDK != "" {
 			proof[0] = "capability-v2"
 			proof = append(proof, environment, s.fingerprint)
 			if s.fingerprint != "" {
@@ -201,7 +212,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.write(w, 403, result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"})
 		return
 	}
-	wire, err := parseWaypointRequest(body, s.config.ExpectedProxyBuild != s.config.ExpectedPythonBuild || s.config.ExpectedPythonBuild == "")
+	wire, err := parseWaypointRequest(body, s.config.ExpectedProxyBuild != s.config.ExpectedPythonBuild || s.config.ExpectedPythonBuild == "", vcpTrial)
 	if err != nil || !strings.HasPrefix(bearer, "Bearer ") || len(bearer) <= 7 || len(bearer) > 8192 {
 		s.write(w, 400, result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"})
 		return
@@ -221,36 +232,45 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	s.write(w, 200, send(ctx, parts[1], bearer, wire))
 }
-func parseWaypoints(body []byte) (string, error) { return parseWaypointRequest(body, false) }
-func parseWaypointRequest(body []byte, direct bool) (string, error) {
-	var input struct {
-		Waypoints string `json:"waypoints"`
-		Format    string `json:"format,omitempty"`
-	}
+func parseWaypoints(body []byte) (string, error) {
+	input, err := parseWaypointRequest(body, false, false)
+	return input.Waypoints, err
+}
+func parseWaypointRequest(body []byte, direct, vcpTrial bool) (waypointRequest, error) {
+	var input waypointRequest
 	d := json.NewDecoder(strings.NewReader(string(body)))
 	d.DisallowUnknownFields()
 	if d.Decode(&input) != nil || d.Decode(&struct{}{}) != io.EOF {
-		return "", errors.New("invalid JSON")
+		return waypointRequest{}, errors.New("invalid JSON")
+	}
+	if opts := input.TripPlan; opts != nil && (!vcpTrial || input.Format != "" ||
+		opts.StartSOE < 1 || opts.StartSOE > 100 || opts.ArrivalSOE < 1 || opts.ArrivalSOE > 100) {
+		return waypointRequest{}, errors.New("invalid trip plan options")
 	}
 	if input.Format != "" {
 		switch input.Format {
 		case "RAW_COORDINATES", "RAW_ADDRESS", "RAW_WAYPOINTS":
 			if direct {
-				return validateDirectWaypoints(input.Waypoints, input.Format)
+				_, err := validateDirectWaypoints(input.Waypoints, input.Format)
+				return input, err
+			}
+		case "COORDINATE_REFIDS":
+			if vcpTrial {
+				return input, validateCoordinateRefIDs(input.Waypoints)
 			}
 		}
-		return "", errors.New("unsupported waypoint format")
+		return waypointRequest{}, errors.New("unsupported waypoint format")
 	}
 	ids := strings.Split(input.Waypoints, ",")
-	if len(ids) < 1 || len(ids) > 16 {
-		return "", errors.New("invalid waypoint count")
+	if len(ids) > 16 || input.TripPlan != nil && len(ids) != 2 {
+		return waypointRequest{}, errors.New("invalid waypoint count")
 	}
 	for _, id := range ids {
 		if !placeID.MatchString(id) {
-			return "", errors.New("invalid place ID")
+			return waypointRequest{}, errors.New("invalid place ID")
 		}
 	}
-	return input.Waypoints, nil
+	return input, nil
 }
 
 const simulatorKeyType = "FLOWAD SIMULATOR P256 PRIVATE KEY"

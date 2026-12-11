@@ -18,8 +18,8 @@ func newPythonSender(c configuration, keyFile, version string) sender {
 	if script == "" {
 		script = "/opt/flowad/simulator_python.py"
 	}
-	return func(ctx context.Context, vin, bearer, wire string) result {
-		input, _ := json.Marshal(map[string]any{"vin": vin, "bearer": bearer, "waypoints": wire, "key_file": keyFile,
+	return func(ctx context.Context, vin, bearer string, request waypointRequest) result {
+		input, _ := json.Marshal(map[string]any{"vin": vin, "bearer": bearer, "waypoints": request.Waypoints, "trip_plan_options": request.TripPlan, "key_file": keyFile,
 			"environment": c.Environment, "live_origin": profile("live").FleetAPIOrigin, "origin": c.FleetAPIOrigin, "timeout_ms": c.VCPRequestTimeoutMs, "sdk_version": c.ExpectedPythonSdkVersion})
 		process := exec.CommandContext(ctx, python, "-I", script)
 		process.Env = []string{"PYTHONUNBUFFERED=1"}

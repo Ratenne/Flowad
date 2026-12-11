@@ -5,7 +5,7 @@ import type {Env} from './types';
 import {Failure,httpsBase} from './utils';
 
 export type TeslaConfiguration=Omit<typeof live,'environment'|'commandProxyOrigin'|'waypointsProxyOrigin'|'oauthRedirectUri'|'expectedPublicKeyFingerprint'> & {
- environment:'LIVE'|'SIMULATOR';commandProxyOrigin:string|null;waypointsProxyOrigin:string|null;oauthRedirectUri:string|null;expectedPublicKeyFingerprint:string|null;proxyPathPrefix?:string;extendedCapability?:boolean;gateway?:{origin:string;secret:string};gatewayProxyPath?:string
+ environment:'LIVE'|'SIMULATOR';commandProxyOrigin:string|null;waypointsProxyOrigin:string|null;oauthRedirectUri:string|null;expectedPublicKeyFingerprint:string|null;proxyPathPrefix?:string;extendedCapability?:boolean;vcpTrialCapability?:boolean;gateway?:{origin:string;secret:string};gatewayProxyPath?:string
 };
 export const liveTesla:TeslaConfiguration={...live,environment:'LIVE'};
 

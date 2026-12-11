@@ -1,5 +1,5 @@
 import {liveTeslaConfiguration,waypointProxyVariant} from './tesla-config';
-import {waypointBody,waypointImplementation,waypointPoint,pythonProfile} from './waypoints-formats';
+import {coordinateRefIds,vcpTrialCase,waypointBody,waypointImplementation,waypointPoint,pythonProfile} from './waypoints-formats';
 import {probeWaypointsProxy,proxyConfigurationIssue,signedWaypointsTransport,waypointsProxyState} from './tesla-waypoints-proxy';
 import type {Context,Hono} from 'hono';
 import {z} from 'zod';
@@ -14,13 +14,13 @@ import {bytes,Failure,hash,now} from './utils';
 export const waypointsActions=['status','search','verify','road-check','dry-run','send','report','reset'];
 const command='navigation_waypoints_request';
 const planInput=z.object({planId:z.uuid()});
-const placeIds=z.array(placeId).min(2).max(maxNavigationStops)
+const uniquePlaceIds=z.array(placeId).max(maxNavigationStops)
  .refine(ids=>new Set(ids).size===ids.length);
 const actions=z.number().int().min(0).max(200);
 const observation=z.object({
  scenario:z.enum(['TWO_NO_ROUTE','THREE_NO_ROUTE','ACTIVE_ROUTE','REVERSED_ORDER','ADDRESS','OTHER']),
  behaviors:z.array(z.enum(['AUTO_GUIDANCE','START_REQUIRED','REGISTRATION_REQUIRED','PARTIAL_WAYPOINTS','FINAL_ONLY',
-  'PLACE_ONLY','ROUTE_REPLACED','STOPS_ADDED','NO_CHANGE','OTHER_ERROR'])).min(1).max(10),
+  'PLACE_ONLY','ROUTE_REPLACED','STOPS_ADDED','NO_CHANGE','OTHER_ERROR','RECENT_DESTINATION','SUGGESTED_ROUTE'])).min(1).max(12),
  observedCount:z.number().int().min(0).max(50).nullable(),
  observedOrder:z.string().trim().max(2000),
  startActions:actions,addActions:actions,totalActions:actions,
@@ -74,11 +74,19 @@ function apiStatus(p:TrialPlan){
  return p.error?'API_ERROR':'NOT_SENT';
 }
 function wireFor(trial:WaypointsTrial){
+ if(trial.vcpCase==='CASE_3_COORDINATE_REFID')
+  return {command,body:{waypoints:coordinateRefIds.map(point=>'refId:'+point).join(','),format:'COORDINATE_REFIDS'}};
+ if(trial.vcpCase){
+  const body=waypointBody(trial.placeIds.map(value=>({kind:'place',value})),trial.implementation??'custom',trial.pythonProfile);
+  return {command,body:trial.vcpCase==='CASE_2_WITH_TRIP_PLAN'?
+   {...body,trip_plan_options:{destination_start_soe:80,destination_arrival_soe:50}}:body};
+ }
  return trial.input?{command,body:waypointBody(trial.input,trial.implementation??'custom',trial.pythonProfile)}:
   waypointNavigationCommand(trial.placeIds);
 }
-function proxyFor(env:Env,trial:Pick<WaypointsTrial,'input'|'implementation'|'pythonProfile'>){
- return waypointProxyVariant(env,liveTeslaConfiguration(env),trial.implementation??'custom',trial.pythonProfile,!!trial.input);
+function proxyFor(env:Env,trial:Pick<WaypointsTrial,'input'|'implementation'|'pythonProfile'|'vcpCase'>){
+ const config=waypointProxyVariant(env,liveTeslaConfiguration(env),trial.implementation??'custom',trial.pythonProfile,!!trial.input);
+ return trial.vcpCase?{...config,vcpTrialCapability:true,extendedCapability:true}:config;
 }
 function view(p:TrialPlan,s:Session,env:Env){
  const trial=p.waypointsTrial,places=freshPlaces(s);
@@ -93,11 +101,13 @@ function view(p:TrialPlan,s:Session,env:Env){
   ...(!trial.dryRunApproval||!trial.placeEvidenceHash?['DRY_RUN_REQUIRED']:[]),
   ...(proxy.proxySupport==='SUPPORTED'?[]:[proxy.proxySupport])
  ];
- const wire=wireFor(trial),count=trial.input?.length??trial.placeIds.length;
+ const wire=wireFor(trial),order=trial.vcpCase==='CASE_3_COORDINATE_REFID'?[...coordinateRefIds]:trial.input?.map(point=>point.value)??trial.placeIds;
+ const count=order.length;
  return {planId:p.id,mode:p.mode,strategy:'WAYPOINTS',command,vehicleName:trial.vehicleName,
+  vcpCase:trial.vcpCase,
   stopCount:count,implementation:trial.implementation??'custom',pythonProfile:trial.pythonProfile,commandCount:1,schemaValidated:true,wireRequests:[wire],fulfillsSingleRequestGoal:true,
   roadResults:selectedPlaces.flatMap(place=>place?[placeView(place)]:[]),
-  requestedOrder:trial.input?.map(point=>point.value)??trial.placeIds,placeCount:count,verifiedCount:trial.placeIds.length,currentVerifiedCount,
+  requestedOrder:order,placeCount:count,verifiedCount:trial.placeIds.length,currentVerifiedCount,
   dryRun:trial.dryRunApproval?{status:'DRY_RUN_VALIDATED',schemaValidated:true,plannedCommandCount:1,
    ...wire,approval:trial.dryRunApproval}:null,
   expiresAt:p.expires,canSend:blockers.length===0,blockers,pending:p.pending,apiStatus:apiStatus(p),
@@ -111,7 +121,7 @@ function view(p:TrialPlan,s:Session,env:Env){
 function audit(p:TrialPlan,s:Session,env:Env){
  if(env.SAFE_UPSTREAM_DIAGNOSTICS!=='true')return;
  const result=view(p,s,env);
- console.info(JSON.stringify({event:'tesla_waypoints_trial',planId:p.id,mode:p.mode,strategy:result.strategy,command,
+ console.info(JSON.stringify({event:'tesla_waypoints_trial',planId:p.id,mode:p.mode,strategy:result.strategy,command,vcpCase:result.vcpCase,
   attemptedCommands:p.attempted,placeCount:result.placeCount,verifiedCount:result.verifiedCount,
   schemaValidated:!!result.dryRun,apiStatus:result.apiStatus,error:p.error,failureStage:result.failureStage,...result.diagnostics,
   transport:result.transport,proxySupport:result.proxySupport,proxyBuild:result.proxyBuild,
@@ -164,20 +174,24 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   savePlace(s,place);
   return {place:placeView(place)};
  });
- operation('road-check',{placeIds},async(c,{data:s},_vehicle,input)=>{
+ operation('road-check',{placeIds:uniquePlaceIds.min(2)},async(c,{data:s},_vehicle,input)=>{
   const places=freshPlaces(s),matches=input.placeIds.map(id=>places.find(place=>place.id===id));
   const verified=matches.filter((place):place is TrialPlaceEvidence=>!!place);
   if(verified.length!==input.placeIds.length)throw new Failure('GOOGLE_PLACE_IDS_REQUIRED');
   await assessRoads(c.env,s,verified);
   return {roadResults:verified.map(placeView)};
  });
- operation('dry-run',{placeIds:placeIds.optional(),points:z.array(waypointPoint).min(1).max(16).optional(),
+ operation('dry-run',{placeIds:uniquePlaceIds.optional(),
+  points:z.array(waypointPoint).min(1).max(16).optional(),vcpCase:vcpTrialCase.optional(),
   implementation:waypointImplementation.optional(),pythonProfile:pythonProfile.optional()},async(c,{data:s},vehicle,input)=>{
   if(s.plan?.pending)throw new Failure('DUPLICATE_OR_UNCONFIRMED_COMMAND',409);
   if(s.plan?.mode===mode&&(s.plan.status!=='NOT_SENT'||s.plan.waypointsTrial?.observation))throw new Failure('WAYPOINTS_TRIAL_RESET_REQUIRED',409);
-  if(!!input.points===!!input.placeIds)throw new Failure('INVALID_REQUEST');
   const ids=input.placeIds??[];
-  const request={input:input.points,implementation:input.implementation,pythonProfile:input.pythonProfile};
+  if(input.vcpCase){
+   const required={CASE_1_LANDMARK_SINGLE:1,CASE_2_WITH_TRIP_PLAN:2,CASE_3_COORDINATE_REFID:0}[input.vcpCase];
+   if(!trial||input.points||ids.length!==required||input.implementation==='tesla-http')throw new Failure('INVALID_REQUEST');
+  }else if(!!input.points===!!input.placeIds||input.placeIds&&ids.length<2)throw new Failure('INVALID_REQUEST');
+  const request={input:input.points,implementation:input.implementation,pythonProfile:input.pythonProfile,vcpCase:input.vcpCase};
   if(input.points?.some(point=>point.kind==='place')||input.pythonProfile&&input.implementation!=='maps2tesla')throw new Failure('UNSUPPORTED_INPUT',422);
   const config=proxyFor(c.env,request);
   const places=freshPlaces(s),matches=ids.map(id=>places.find(place=>place.id===id));
@@ -188,7 +202,7 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   const id=crypto.randomUUID();
   if(blockers.length){
    if(s.plan?.mode===mode)delete s.plan;
-   const result={status:'DRY_RUN_BLOCKED',testPlanId:id,strategy:'WAYPOINTS',command,placeCount:ids.length,
+   const result={status:'DRY_RUN_BLOCKED',testPlanId:id,strategy:'WAYPOINTS',command,vcpCase:input.vcpCase,placeCount:ids.length,
     verifiedCount,attemptedCommands:0,stopCount:ids.length,commandCount:0,schemaValidated:false,
     wireRequests:[],fulfillsSingleRequestGoal:false,apiStatus:'NOT_SENT',canSend:false,blockers,
     roadResults:verified.map(placeView),

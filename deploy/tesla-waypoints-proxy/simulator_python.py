@@ -17,6 +17,7 @@ from tesla_fleet_api.exceptions import (
 )
 from tesla_fleet_api.tesla.fleet import TeslaFleetApi
 from google.protobuf.message import DecodeError
+from tesla_protocol.command.car_server_pb2 import Action, NavigationWaypointsRequest
 from tesla_protocol.command.universal_message_pb2 import Domain, RoutableMessage
 
 
@@ -32,7 +33,7 @@ class FleetBoundary:
     @asynccontextmanager
     async def request(self, method, url, **kwargs):
         if str(method) != "POST" or str(url) != self.url:
-            raise ValueError("unexpected simulator Fleet endpoint")
+            raise ValueError("unexpected Fleet endpoint")
         message = RoutableMessage.FromString(
             base64.b64decode(kwargs["json"]["routable_message"], validate=True)
         )
@@ -84,7 +85,7 @@ async def execute(req):
         raise ValueError("simulator key has no test envelope")
     key = serialization.load_pem_private_key(raw.replace(b"FLOWAD SIMULATOR P256 PRIVATE KEY", b"PRIVATE KEY"), None)
     if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256R1):
-        raise ValueError("invalid simulator key")
+        raise ValueError("invalid VCP key")
     timeout = aiohttp.ClientTimeout(total=req["timeout_ms"] / 1000)
     async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as session:
         boundary = FleetBoundary(session, f"{req['origin']}/api/1/vehicles/{vin}/signed_command")
@@ -94,7 +95,19 @@ async def execute(req):
         car = api.vehicles.createSigned(vin)
         error = None
         try:
-            response = await car.navigation_waypoints_request(req["waypoints"])
+            options = req.get("trip_plan_options")
+            if options is None:
+                response = await car.navigation_waypoints_request(req["waypoints"])
+            else:
+                # The pinned SDK's public method accepts only the waypoints string.
+                action = Action()
+                action.vehicleAction.navigationWaypointsRequest.CopyFrom(
+                    NavigationWaypointsRequest(
+                        waypoints=req["waypoints"],
+                        trip_plan_options=NavigationWaypointsRequest.TripPlanOptions(**options),
+                    )
+                )
+                response = await car._sendInfotainment(action)
             if response.get("response", {}).get("result") is not True:
                 error = "COMMAND_REJECTED"
         except (NotOnWhitelistFault, TeslaFleetMessageFaultUnknownKeyId):

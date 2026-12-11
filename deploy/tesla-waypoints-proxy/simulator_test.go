@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/teslamotors/vehicle-command/pkg/protocol"
+	car "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/carserver"
 	vcp "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/universalmessage"
 	"google.golang.org/protobuf/proto"
 )
@@ -55,7 +56,8 @@ func TestSimulatorUsesRealSDKAndRejectsReplayedOrAlteredCommands(t *testing.T) {
 	config := profile("simulator")
 	config.FleetAPIOrigin = server.URL
 	const wire = "refId:FlowadFixturePalace,refId:FlowadFixtureNamsan"
-	reply := newVCPSender(signer, config)(context.Background(), virtual.VIN, "Bearer "+account.access, wire)
+	reply := newVCPSender(signer, config)(context.Background(), virtual.VIN, "Bearer "+account.access,
+		waypointRequest{Waypoints: wire, TripPlan: &tripPlanOptions{StartSOE: 80, ArrivalSOE: 50}})
 	fleet.mu.Lock()
 	defer fleet.mu.Unlock()
 	if reply.Response == nil || !reply.Response.Result || !reply.SignedCommandAttempted || !virtual.Trace.HMACVerified || virtual.Destination != "refId:FlowadFixtureNamsan" || virtual.Count != 1 {
@@ -71,6 +73,15 @@ func TestSimulatorUsesRealSDKAndRejectsReplayedOrAlteredCommands(t *testing.T) {
 	var message vcp.RoutableMessage
 	if err := proto.Unmarshal(original, &message); err != nil {
 		t.Fatal(err)
+	}
+	var action car.Action
+	if err := proto.Unmarshal(message.GetProtobufMessageAsBytes(), &action); err != nil {
+		t.Fatal(err)
+	}
+	nav := action.GetVehicleAction().GetNavigationWaypointsRequest()
+	if nav.GetWaypoints() != wire || nav.GetTripPlanOptions().GetDestinationStartSoe() != 80 ||
+		nav.GetTripPlanOptions().GetDestinationArrivalSoe() != 50 {
+		t.Fatal("signed action did not carry the approved trip plan")
 	}
 	session := virtual.sessions[vcp.Domain_DOMAIN_INFOTAINMENT]
 	session.counter = 0

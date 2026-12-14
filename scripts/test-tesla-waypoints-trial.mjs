@@ -52,7 +52,7 @@ const fetch=async(url,init)=>{
     dryRun:{approval:'test-approval',plannedCommandCount:1,body:bodyByCase[body.vcpCase]??{waypoints:body.placeIds.map(id=>'refId:'+id).join(',')}}};
    return serverPlan;
   }
-  if(action==='send')return {...serverPlan,apiStatus:'ACCEPTED',attemptedCommands:1,canSend:false,pending:true};
+  if(action==='send'||action==='navigation_gps_request')return {...serverPlan,apiStatus:'ACCEPTED',attemptedCommands:1,canSend:false,pending:true};
   if(action==='report')return {...serverPlan,apiStatus:'ACCEPTED',attemptedCommands:1,canSend:false,observation:{source:'USER_REPORTED',...body.observation}};
   if(action==='reset')return {plan:null};
   if(action==='result')return {testRunId:body.planId,testCase:serverPlan.testCase,attemptedCommands:1};
@@ -179,6 +179,23 @@ assert.equal(calls.at(-1).action,'result');
 assert.equal(downloads[0].filename,'tesla-T-02A-test-plan.json');
 assert.deepEqual(JSON.parse(await downloads[0].blob.text()),{testRunId:'test-plan',testCase:'T-02A',attemptedCommands:1});
 console.log('PASS: matrix confirmation cancellation, one click dispatch and saved JSON download.');
+
+await nodes.reset.onclick();
+nodes.vcpCase.value='T-06E';nodes.vcpCase.change();
+for(const place of places){
+ nodes.placeId.value=place.id;await submit('verify');
+}
+assert.equal(nodes.dry.disabled,true);
+const removeGPSPlace=nodes.places.children[1].children.find(e=>e.dataset?.action==='remove');
+nodes.places.click({target:{closest:()=>removeGPSPlace}});await settle();
+assert.equal(nodes.dry.disabled,false);
+await nodes.dry.onclick();
+assert.deepEqual(calls.at(-1).body,{placeIds:[places[0].id],testCase:'T-06E',accessCode:'test-code'});
+nodes.consent.checked=true;nodes.consent.onchange();
+nodes.send.onclick();nodes.send.onclick();await settle();
+assert.equal(calls.filter(call=>call.action==='navigation_gps_request').length,1);
+assert.equal(calls.at(-1).body.parked,true);
+console.log('PASS: T-06E uses the dedicated endpoint for a single approved location.');
 
 const normalNodes=Object.fromEntries(Object.keys(nodes).map(id=>[id,new Element()]));
 const normal=vm.createContext({signedWaypointMessages,

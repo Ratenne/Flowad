@@ -45,6 +45,7 @@ const errors={
  OSRM_DRIVING_ROAD_WITHIN_100M:'OSRM 차량 도로 확인',
  DUPLICATE_OR_UNCONFIRMED_COMMAND:'이미 전송한 시험 또는 결과 확인이 필요한 내비 명령이 있습니다.',
  COMMAND_PROTOCOL_REQUIRED:'Tesla 차량 명령 서명과 가상 키가 필요합니다.',
+ VCP_REQUIREMENT_UNKNOWN:'차량의 VCP 필요 여부를 확인하지 못해 REST GPS 전송을 잠갔습니다.',
  UNSUPPORTED_COMMAND:'현재 Tesla 전송 경로에서 이 명령을 지원하지 않습니다.',
  COMMAND_TIMEOUT:'Tesla 응답 시간 초과. 차량 화면을 확인하세요.',
  COMMAND_RESULT_UNKNOWN:'Tesla 응답으로 수락 여부를 확인하지 못했습니다. 차량 화면을 확인하세요.',
@@ -62,7 +63,7 @@ let extended=false;
 let implementations={custom:true};
 const selectedCase=()=>isTrial?$('vcpCase').value:'';
 const matrixCounts={'T-01':1,'T-02A':2,'T-02B':2,'T-02C':3,'T-02D':3,'T-03A':2,'T-03B':1,
- 'T-04A':2,'T-04B':2,'T-04C':2,'T-04D':2,'T-05B':3,'T-05C':3,'T-05D':3};
+ 'T-04A':2,'T-04B':2,'T-04C':2,'T-04D':2,'T-05B':3,'T-05C':3,'T-05D':3,'T-06C':1,'T-06D':1,'T-06E':1};
 const selectedMatrix=()=>Object.hasOwn(matrixCounts,selectedCase())?selectedCase():'';
 const casePlaceIds=()=>selectedCase()==='CASE_3_COORDINATE_REFID'?[]:
  [$('vcpStation').value.trim(),...(selectedCase()==='CASE_2_WITH_TRIP_PLAN'?[$('vcpAirport').value.trim()]:[])];
@@ -145,7 +146,9 @@ function render(){
  $('verifiedPlaceSection').hidden=!!vcpCase||direct;
  $('matrixHint').hidden=$('matrixDefaults').hidden=!testCase;
  $('matrixHint').textContent=testCase?'검증한 장소 '+matrixCounts[testCase]+'개를 방문 순서대로 선택하세요. '+
-  (testCase.startsWith('T-05')?'앞의 두 장소는 경유지, 마지막 장소는 목적지입니다. 링크에는 출발지를 지정하지 않습니다.':
+  (testCase==='T-06C'||testCase==='T-06E'?'VCP가 필요하지 않다고 확인된 차량에서만 REST 전송을 허용합니다.':
+   testCase==='T-06D'?'동일 목적지의 좌표를 VCP로 서명해 보냅니다.':
+   testCase.startsWith('T-05')?'앞의 두 장소는 경유지, 마지막 장소는 목적지입니다. 링크에는 출발지를 지정하지 않습니다.':
    '마지막 장소를 최종 목적지로 전달하며 차량 화면에서 실제 결과를 확인합니다.'):'';
  for(const button of $('matrixDefaults').querySelectorAll('button'))button.disabled=busy||locked;
  $('extendedWaypoints').hidden=!extended||!!testCase;
@@ -162,7 +165,8 @@ function render(){
  $('dry').disabled=busy||locked||(testCase?draft.length!==matrixCounts[testCase]:vcpCase?casePlaceIds().some(id=>!id):direct?!directPoints().some(point=>point.value.trim()):draft.length<2);
  $('roadCheck').disabled=busy||locked||draft.length<2;
  $('send').disabled=!canSend();
- $('send').textContent=preview?.transport==='FLEET_REST'?'실제 차량으로 지도 링크 공유':'실제 차량으로 WAYPOINTS 전송';
+ $('send').textContent=preview?.command==='navigation_gps_request'?'실제 차량으로 GPS 목적지 전송':
+  preview?.transport==='FLEET_REST'?'실제 차량으로 지도 링크 공유':'실제 차량으로 WAYPOINTS 전송';
  $('consentLabel').hidden=!consentAvailable();
  $('consent').disabled=busy;
  $('wire').hidden=!preview?.dryRun;
@@ -175,7 +179,8 @@ function render(){
    preview.vehicleCommandProtocolRequired===false?'필수 아님':'요건 미확인'):'',
   preview.dryRun?.body?.format?`좌표 또는 문자열 입력 · API 명령 예정 ${preview.dryRun?.plannedCommandCount??0}회`:`경유지 ${preview.placeCount}개 · Place ID 검증 ${preview.verifiedCount}/${preview.placeCount} · API 명령 예정 ${preview.dryRun?.plannedCommandCount??0}회`,
   preview.transport==='SIGNED_WAYPOINTS_PROXY'?['WAYPOINTS 서명 프록시',preview.proxyBuild,preview.proxySupport==='SUPPORTED'?'지원 확인':null].filter(Boolean).join(' · '):'',
-  preview.transport==='FLEET_REST'?'Fleet REST · URL 본문 미리보기':'',
+  preview.transport==='SIGNED_GPS_PROXY'?['GPS 서명 프록시',preview.proxyBuild,preview.proxySupport==='SUPPORTED'?'지원 확인':null].filter(Boolean).join(' · '):'',
+  preview.transport==='FLEET_REST'?(preview.command==='navigation_gps_request'?'Fleet REST · GPS 본문 미리보기':'Fleet REST · URL 본문 미리보기'):'',
   preview.canSend&&consentAvailable()?'승인 후 전송 가능':(preview.blockers?.map(message).join(' / ')||message('PLAN_EXPIRED'))
  ].filter(Boolean).join(' · '):'장소를 검증한 뒤 Dry Run을 실행하세요.';
  $('record').hidden=!plan&&!preview;
@@ -384,10 +389,10 @@ $('send').onclick=()=>{
    '정차 중인 이 차량으로 명령 한 건을 전송할까요?'].join('\n')))return;
  }
  void run(async()=>{
-  const {planId,dryRun}=preview;
+  const {planId,dryRun,testCase}=preview;
   needsRefresh=true;invalidate();
   try{
-   plan=await waypointApi('send',{planId,approval:dryRun.approval,parked:true,acceptRouteReplacement:true});
+   plan=await waypointApi(testCase==='T-06E'?'navigation_gps_request':'send',{planId,approval:dryRun.approval,parked:true,acceptRouteReplacement:true});
    preview=plan;needsRefresh=false;status(statuses[plan.apiStatus]);
   }catch(e){
    status(message(e.message)+' · 상태를 갱신하고 차량 화면을 확인하세요.');

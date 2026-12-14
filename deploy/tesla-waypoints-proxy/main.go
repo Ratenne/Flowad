@@ -31,13 +31,14 @@ import (
 
 const (
 	command    = "navigation_waypoints_request"
+	gpsCommand = "navigation_gps_request"
 	authWindow = 45 * time.Second
 )
 
 var (
 	build       = profile("live").ExpectedProxyBuild
 	sdkCommit   = profile("live").ExpectedSDKCommit
-	commandPath = regexp.MustCompile("^/api/1/vehicles/([A-HJ-NPR-Z0-9]{17})/command/" + command + "$")
+	commandPath = regexp.MustCompile("^/api/1/vehicles/([A-HJ-NPR-Z0-9]{17})/(command/" + command + "|trial/signed-gps)$")
 	opaque      = regexp.MustCompile("^[A-Za-z0-9_-]{43}$")
 	placeID     = regexp.MustCompile("^refId:[A-Za-z0-9_-]{10,512}$")
 )
@@ -62,6 +63,9 @@ type waypointRequest struct {
 	Format    string           `json:"format,omitempty"`
 	TripPlan  *tripPlanOptions `json:"trip_plan_options,omitempty"`
 	TestCase  string           `json:"test_case,omitempty"`
+	Latitude  *float64         `json:"lat,omitempty"`
+	Longitude *float64         `json:"lon,omitempty"`
+	Order     *int             `json:"order,omitempty"`
 }
 type sender func(context.Context, string, string, waypointRequest) result
 type service struct {
@@ -150,12 +154,14 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	vcpTrial := s.config.ExpectedProxyBuild == "" || s.config.ExpectedProxyBuild != s.config.ExpectedReferenceBuild
 	matrix := vcpTrial && pythonSDK == "" && (s.config.ExpectedPythonBuild == "" || s.config.ExpectedProxyBuild != s.config.ExpectedPythonBuild)
 	preview := matrix && r.Method == http.MethodPost && path == "/preview/waypoints-matrix"
+	gpsCapability := path == "/capabilities/gps-matrix"
 	capability := r.Method == http.MethodGet && (path == "/capabilities" || path == "/capabilities/extended" ||
 		vcpTrial && path == "/capabilities/vcp-trial" ||
-		matrix && path == "/capabilities/waypoints-matrix" ||
+		matrix && (path == "/capabilities/waypoints-matrix" || gpsCapability) ||
 		s.config.SimulatorEnabled && (path == "/capabilities/sdk-version" || path == "/capabilities/environment"))
 	parts := commandPath.FindStringSubmatch(path)
-	if !capability && !preview && (r.Method != http.MethodPost || parts == nil) {
+	signedGPS := parts != nil && parts[2] == "trial/signed-gps"
+	if !capability && !preview && (r.Method != http.MethodPost || parts == nil || signedGPS && !matrix) {
 		s.write(w, 404, result{Error: "PROXY_COMMAND_UNSUPPORTED"})
 		return
 	}
@@ -192,9 +198,13 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/capabilities/environment":
 			environment = "LIVE"
 		}
-		proof := []string{"capability-v1", nonce, s.instance, proxyBuild, commit, command, s.keyStatus}
-		reply := map[string]string{"protocol": "flowad-waypoints-v1", "instance": s.instance, "build": proxyBuild, "sdkCommit": commit, "command": command, "keyStatus": s.keyStatus}
-		if s.config.Environment == "SIMULATOR" || path == "/capabilities/extended" || path == "/capabilities/vcp-trial" || path == "/capabilities/waypoints-matrix" || pythonSDK != "" {
+		capabilityCommand := command
+		if gpsCapability {
+			capabilityCommand = gpsCommand
+		}
+		proof := []string{"capability-v1", nonce, s.instance, proxyBuild, commit, capabilityCommand, s.keyStatus}
+		reply := map[string]string{"protocol": "flowad-waypoints-v1", "instance": s.instance, "build": proxyBuild, "sdkCommit": commit, "command": capabilityCommand, "keyStatus": s.keyStatus}
+		if s.config.Environment == "SIMULATOR" || path == "/capabilities/extended" || path == "/capabilities/vcp-trial" || path == "/capabilities/waypoints-matrix" || gpsCapability || pythonSDK != "" {
 			proof[0] = "capability-v2"
 			proof = append(proof, environment, s.fingerprint)
 			if s.fingerprint != "" {
@@ -202,10 +212,13 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			reply["environment"] = environment
 		}
-		if path == "/capabilities/waypoints-matrix" {
+		if path == "/capabilities/waypoints-matrix" || gpsCapability {
 			proof[0] = "capability-v3"
-			proof = append(proof, "waypoints-matrix-v1")
 			reply["matrix"] = "waypoints-matrix-v1"
+			if gpsCapability {
+				reply["matrix"] = "gps-matrix-v1"
+			}
+			proof = append(proof, reply["matrix"])
 		}
 		reply["signature"] = base64.RawURLEncoding.EncodeToString(s.mac(strings.Join(proof, "\n")))
 		s.write(w, 200, reply)
@@ -236,7 +249,8 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wire, err := parseWaypointRequest(body, s.config.ExpectedProxyBuild != s.config.ExpectedPythonBuild || s.config.ExpectedPythonBuild == "", vcpTrial)
-	if err != nil || wire.TestCase != "" && !matrix || !strings.HasPrefix(bearer, "Bearer ") || len(bearer) <= 7 || len(bearer) > 8192 {
+	if err != nil || wire.TestCase != "" && !matrix || signedGPS != (wire.TestCase == "T-06D") ||
+		!strings.HasPrefix(bearer, "Bearer ") || len(bearer) <= 7 || len(bearer) > 8192 {
 		s.write(w, 400, result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"})
 		return
 	}
@@ -271,6 +285,9 @@ func parseWaypointRequest(body []byte, direct, vcpTrial bool) (waypointRequest, 
 			return waypointRequest{}, errors.New("matrix case is trial-only")
 		}
 		return input, validateMatrixRequest(input)
+	}
+	if input.Latitude != nil || input.Longitude != nil || input.Order != nil {
+		return waypointRequest{}, errors.New("GPS fields require a GPS matrix case")
 	}
 	if opts := input.TripPlan; opts != nil && (!vcpTrial || input.Format != "" ||
 		opts.StartSOE < 1 || opts.StartSOE > 100 || opts.ArrivalSOE < 1 || opts.ArrivalSOE > 100) {

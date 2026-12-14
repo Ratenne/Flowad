@@ -1,6 +1,6 @@
 import {liveTeslaConfiguration,waypointProxyVariant} from './tesla-config';
 import {coordinateRefIds,vcpTrialCase,waypointBody,waypointImplementation,waypointPoint,pythonProfile} from './waypoints-formats';
-import {previewMatrixWaypoints,probeWaypointsProxy,proxyConfigurationIssue,signedWaypointsTransport,waypointsProxyState} from './tesla-waypoints-proxy';
+import {previewMatrixWaypoints,probeWaypointsProxy,proxyConfigurationIssue,signedGpsTransport,signedWaypointsTransport,waypointsProxyState} from './tesla-waypoints-proxy';
 import type {Context,Hono} from 'hono';
 import {z} from 'zod';
 import {lookupTrialPlace,placeId,searchTrialPlaces} from './google-places';
@@ -10,9 +10,10 @@ import {configured,TeslaClient} from './tesla-client';
 import {commandAcceptance,maxNavigationStops,waypointNavigationCommand} from './tesla-navigation';
 import type {Bindings,Env,Plan,Session,TrialPlaceEvidence,WaypointsTrial} from './types';
 import {bytes,Failure,hash,now} from './utils';
-import {matrixCase,matrixCounts,matrixVehicleKey,matrixWire,MatrixRuns,restCase} from './tesla-waypoints-matrix';
+import {gpsRestCase,matrixCase,matrixCounts,matrixVehicleKey,matrixWire,MatrixRuns,restCase} from './tesla-waypoints-matrix';
 
 export const waypointsActions=['status','search','verify','road-check','dry-run','send','report','reset','result'];
+export const trialGpsAction='navigation_gps_request';
 const command='navigation_waypoints_request';
 const planInput=z.object({planId:z.uuid()});
 const uniquePlaceIds=z.array(placeId).max(maxNavigationStops)
@@ -94,6 +95,11 @@ function proxyFor(env:Env,trial:Pick<WaypointsTrial,'input'|'implementation'|'py
 }
 function matrixStatus(p:TrialPlan){
  const trial=p.waypointsTrial,d=trial.diagnostics,obs=trial.observation;
+ if(trial.matrix&&gpsRestCase(trial.matrix.id)){
+  const required=trial.matrix.vehicleStatus?.vehicleCommandProtocolRequired;
+  if(required===true)return 'UNSUPPORTED_BY_DOCUMENTATION';
+  if(required!==false)return 'PRECONDITION_FAILED';
+ }
  if(obs){
   const seen=obs.behaviors;
   if(seen.includes('BROWSER_ONLY'))return 'BROWSER_ONLY';
@@ -129,10 +135,12 @@ function view(p:TrialPlan,s:Session,env:Env){
  const currentVerifiedCount=selectedPlaces.filter(Boolean).length;
  const proxy=trial.proxyState??{proxySupport:proxyConfigurationIssue(env)??'PROXY_VERSION_UNVERIFIED'};
  const useRest=trial.matrix&&restCase(trial.matrix.id);
+ const gpsRESTBlocker=trial.matrix&&gpsRestCase(trial.matrix.id)?unsignedGPSBlocker(trial.matrix.vehicleStatus):undefined;
  const schemaValidated=!trial.matrix||!!useRest||!!trial.matrix.action;
  const blockers=[
   ...(!liveEnabled(env)?['MULTI_STOP_SEND_DISABLED']:[]),
   ...(trial.matrix&&env.TESLA_WAYPOINTS_MATRIX_SEND_ENABLED!=='true'?['WAYPOINTS_MATRIX_SEND_DISABLED']:[]),
+  ...(gpsRESTBlocker?[gpsRESTBlocker]:[]),
   ...(p.expires<=now()?['PLAN_EXPIRED']:[]),
   ...(p.status!=='NOT_SENT'||trial.observation?['DUPLICATE_OR_UNCONFIRMED_COMMAND']:[]),
   ...(currentVerifiedCount!==trial.placeIds.length?['GOOGLE_PLACE_IDS_REQUIRED']:[]),
@@ -141,7 +149,7 @@ function view(p:TrialPlan,s:Session,env:Env){
  ];
  const wire=trialWire(p,s),order=trial.vcpCase==='CASE_3_COORDINATE_REFID'?[...coordinateRefIds]:trial.input?.map(point=>point.value)??trial.placeIds;
  const count=order.length;
- return {planId:p.id,mode:p.mode,strategy:'WAYPOINTS',command:wire.command,vehicleName:trial.vehicleName,
+ return {planId:p.id,mode:p.mode,strategy:wire.command==='navigation_gps_request'?'GPS_SINGLE':'WAYPOINTS',command:wire.command,vehicleName:trial.vehicleName,
   ...(trial.matrix?{testCase:trial.matrix.id,placeLabels:trial.matrix.placeLabels,finalStatus:matrixStatus(p),
    firmwareVersion:trial.matrix.vehicleStatus?.firmwareVersion??null,
    vehicleCommandProtocolRequired:trial.matrix.vehicleStatus?.vehicleCommandProtocolRequired??null,
@@ -158,7 +166,11 @@ function view(p:TrialPlan,s:Session,env:Env){
   vehicleNavigationStatus:'VEHICLE_NAVIGATION_NOT_CONFIRMED',
   failureStage:trial.diagnostics?.failureStage??(p.error?(p.attempted?'TESLA_COMMAND':'VEHICLE_PREFLIGHT'):undefined),
   vehicleConfirmation:trial.observation?'USER_REPORTED':'VEHICLE_NOT_CONFIRMED',observation:trial.observation,
-  transport:useRest?'FLEET_REST':signedWaypointsTransport,...proxy,vehicleSupport:'NOT_VERIFIED'};
+  transport:useRest?'FLEET_REST':trial.matrix?.id==='T-06D'?signedGpsTransport:signedWaypointsTransport,...proxy,vehicleSupport:'NOT_VERIFIED'};
+}
+function unsignedGPSBlocker(status:NonNullable<WaypointsTrial['matrix']>['vehicleStatus']){
+ const required=status?.vehicleCommandProtocolRequired;
+ return required===false?undefined:required===true?'COMMAND_PROTOCOL_REQUIRED':'VCP_REQUIREMENT_UNKNOWN';
 }
 function resultSnapshot(p:TrialPlan,s:Session,env:Env){
  const result=view(p,s,env);
@@ -176,7 +188,7 @@ function resultSnapshot(p:TrialPlan,s:Session,env:Env){
 function audit(p:TrialPlan,s:Session,env:Env){
  if(env.SAFE_UPSTREAM_DIAGNOSTICS!=='true')return;
  const result=view(p,s,env);
- console.info(JSON.stringify({event:'tesla_waypoints_trial',planId:p.id,mode:p.mode,strategy:result.strategy,command,vcpCase:result.vcpCase,
+ console.info(JSON.stringify({event:'tesla_waypoints_trial',planId:p.id,mode:p.mode,strategy:result.strategy,command:result.command,vcpCase:result.vcpCase,
   attemptedCommands:p.attempted,placeCount:result.placeCount,verifiedCount:result.verifiedCount,
   schemaValidated:!!result.dryRun,apiStatus:result.apiStatus,error:p.error,failureStage:result.failureStage,...result.diagnostics,
   transport:result.transport,proxySupport:result.proxySupport,proxyBuild:result.proxyBuild,
@@ -285,7 +297,7 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   let action:NonNullable<WaypointsTrial['matrix']>['action'];
   if(useRest)proxyState={proxySupport:'REST_REQUEST_VALIDATED'};
   else if(input.testCase){
-   const config={...liveTeslaConfiguration(c.env),matrixCapability:true,extendedCapability:true};
+   const config={...liveTeslaConfiguration(c.env),matrixCapability:true,gpsMatrixCapability:input.testCase==='T-06D',extendedCapability:true};
    proxyState=await waypointsProxyState(c.env,config,async proxy=>{
     try{action=await previewMatrixWaypoints(proxy,wire.body);}
     catch{throw new Failure('PROXY_PREVIEW_FAILED',503);}
@@ -304,8 +316,10 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   audit(p,s,c.env);
   return view(p,s,c.env);
  });
- operation('send',{...planInput.shape,approval:z.string().min(1).max(100),parked:z.literal(true),acceptRouteReplacement:z.literal(true)},async(c,l,vehicle,input)=>{
+ const sendInput=z.object({...planInput.shape,approval:z.string().min(1).max(100),parked:z.literal(true),acceptRouteReplacement:z.literal(true)});
+ async function send(c:C,l:Lease,vehicle:string,input:z.output<typeof sendInput>,dedicatedGPS:boolean){
   const s=l.data,p=find(s,input.planId,vehicle),t=p.waypointsTrial;
+  if(dedicatedGPS!==(t.matrix?.id==='T-06E'))throw new Failure('INVALID_REQUEST');
   if(!liveEnabled(c.env))throw new Failure('MULTI_STOP_SEND_DISABLED',403);
   if(t.matrix&&c.env.TESLA_WAYPOINTS_MATRIX_SEND_ENABLED!=='true')throw new Failure('WAYPOINTS_MATRIX_SEND_DISABLED',403);
   if(p.expires<=now())throw new Failure('PLAN_EXPIRED');
@@ -316,16 +330,23 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   if(!t.placeEvidenceHash||t.placeEvidenceHash!==await (t.input?hash(JSON.stringify(wire)):placeEvidenceHash(matches)))throw new Failure('DRY_RUN_REQUIRED',409);
   if(t.dryRunApproval!==input.approval)throw new Failure('WAYPOINTS_TRIAL_APPROVAL_REQUIRED',403);
   const useRest=t.matrix&&restCase(t.matrix.id);
+  const usesUnsignedGPS=!!t.matrix&&gpsRestCase(t.matrix.id);
+  const gpsRESTBlocker=usesUnsignedGPS?unsignedGPSBlocker(t.matrix?.vehicleStatus):undefined;
+  if(gpsRESTBlocker)throw new Failure(gpsRESTBlocker,403);
   if(t.proxyState?.proxySupport!==(useRest?'REST_REQUEST_VALIDATED':'SUPPORTED'))throw new Failure(t.proxyState?.proxySupport??'DRY_RUN_REQUIRED');
   const runs=t.matrix?new MatrixRuns(c.env,l.key):undefined;
   const proxy=useRest?undefined:await probeWaypointsProxy(c.env,t.matrix?
-   {...liveTeslaConfiguration(c.env),matrixCapability:true,extendedCapability:true}:proxyFor(c.env,t));
+   {...liveTeslaConfiguration(c.env),matrixCapability:true,gpsMatrixCapability:t.matrix.id==='T-06D',extendedCapability:true}:proxyFor(c.env,t));
   if(proxy)t.proxyState={proxySupport:proxy.proxySupport,proxyBuild:proxy.proxyBuild,...(t.matrix?{proxySdkCommit:proxy.proxySdkCommit}:{})};
   const client=new TeslaClient(c.env,l),path='/api/1/vehicles/'+encodeURIComponent(s.vehicles[vehicle]);
   const diagnostics:NonNullable<WaypointsTrial['diagnostics']>={httpStatus:null,result:null,reason:null,elapsedMs:null};
   t.diagnostics=diagnostics;
   try{
-   if(t.matrix&&!t.matrix.vehicleStatus)t.matrix.vehicleStatus=await client.trialVehicleStatus(s.vehicles[vehicle]);
+   if(t.matrix&&(!t.matrix.vehicleStatus||usesUnsignedGPS)){
+    t.matrix.vehicleStatus=await client.trialVehicleStatus(s.vehicles[vehicle]);
+    const blocker=usesUnsignedGPS?unsignedGPSBlocker(t.matrix.vehicleStatus):undefined;
+    if(blocker)throw new Failure(blocker,403);
+   }
    const state=z.object({response:z.object({state:z.string()})}).safeParse(await client.get(path));
    if(!state.success)throw new Failure('INVALID_RESPONSE');
    if(state.data.response.state!=='online')throw new Failure('OFFLINE_OR_ASLEEP');
@@ -339,7 +360,7 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
    };
    const started=Date.now();
    const result=proxy?await client.waypointsCommand(path,wire.body,proxy,diagnostics,beforeSend):
-    await client.shareTrialNavigation(path,wire.body,data=>{
+    await client.sendTrialNavigationREST(path,wire.command==='navigation_gps_request'?'navigation_gps_request':'navigation_request',wire.body,data=>{
      diagnostics.httpStatus=data.httpStatus;
      diagnostics.result=data.result;
      diagnostics.reason=data.reason;
@@ -360,7 +381,9 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
    audit(p,s,c.env);
   }
   return view(p,s,c.env);
- });
+ }
+ operation('send',sendInput.shape,(c,l,vehicle,input)=>send(c,l,vehicle,input,false));
+ if(trial)operation(trialGpsAction,sendInput.shape,(c,l,vehicle,input)=>send(c,l,vehicle,input,true));
  operation('report',{...planInput.shape,observation},async(c,l,vehicle,input)=>{
   const s=l.data;
   const p=find(s,input.planId,vehicle);

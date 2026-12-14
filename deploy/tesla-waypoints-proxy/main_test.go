@@ -322,3 +322,47 @@ func TestMatrixClassifiesActionStatusPresence(t *testing.T) {
 		}
 	}
 }
+
+func TestMatrixSignedGPSMatchesPublicGoldenFixture(t *testing.T) {
+	const body = `{"lat":37.5,"lon":-122.25,"order":0,"test_case":"T-06D"}`
+	request, err := parseWaypointRequest([]byte(body), true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := marshalMatrixAction(request)
+	// Teslemetry navigation_gps_northern_western, NavigationGpsRequest (tag 53).
+	const expected = "1215aa0312090000000000c04240110000000000905ec0"
+	if err != nil || hex.EncodeToString(encoded) != expected {
+		t.Fatalf("GPS Action differs from fixture: %x (%v)", encoded, err)
+	}
+	for _, invalid := range []string{
+		`{"lon":0,"order":0,"test_case":"T-06D"}`,
+		`{"lat":0,"lon":0,"order":2,"test_case":"T-06D"}`,
+		`{"lat":91,"lon":0,"order":0,"test_case":"T-06D"}`,
+		`{"lat":0,"lon":0,"order":0,"test_case":"T-01","waypoints":"refId:TestGooglePlaceB"}`,
+	} {
+		if _, err := parseWaypointRequest([]byte(invalid), true, true); err == nil {
+			t.Fatal("accepted an invalid GPS matrix request")
+		}
+	}
+	s := testSigner()
+	s.config.Environment = "LIVE"
+	sends := 0
+	s.send = func(_ context.Context, _ string, _ string, got waypointRequest) result {
+		sends++
+		if got.TestCase != "T-06D" || *got.Latitude != 37.5 || *got.Longitude != -122.25 {
+			t.Fatal("unexpected GPS sender data")
+		}
+		return result{SignedCommandAttempted: true}
+	}
+	if w := serve(s, testRequest(s, http.MethodPost, samplePath, body, strings.Repeat("g", 43), s.instance)); w.Code != 400 {
+		t.Fatal("GPS body was accepted on the Waypoints route")
+	}
+	gpsPath := "/api/1/vehicles/" + sampleVIN + "/trial/signed-gps"
+	if w := serve(s, testRequest(s, http.MethodPost, gpsPath, body, strings.Repeat("h", 43), s.instance)); w.Code != 200 {
+		t.Fatal("signed GPS route was rejected")
+	}
+	if w := serve(s, testRequest(s, http.MethodPost, gpsPath, body, strings.Repeat("h", 43), s.instance)); w.Code != 403 || sends != 1 {
+		t.Fatal("GPS request was replayed")
+	}
+}

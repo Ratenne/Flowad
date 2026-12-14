@@ -5,11 +5,13 @@ import {bytes,Failure,from64,hash,httpJson,httpsBase,nonce,now,url64} from './ut
 import {liveTeslaConfiguration,teslaRequestHeaders,teslaUpstream,virtualAccess,virtualVin,type TeslaConfiguration} from './tesla-config';
 
 export const signedWaypointsTransport='SIGNED_WAYPOINTS_PROXY';
+export const signedGpsTransport='SIGNED_GPS_PROXY';
 const command='navigation_waypoints_request';
+const gpsCommand='navigation_gps_request';
 const opaque=z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const capabilitySchema=z.object({
  protocol:z.literal('flowad-waypoints-v1'),instance:opaque,build:z.string().max(80),sdkCommit:z.string().max(64),
- command:z.string().max(80),keyStatus:z.enum(['READY','PROXY_KEY_MISSING','PROXY_KEY_INVALID','PROXY_KEY_MISMATCH']),environment:z.enum(['LIVE','SIMULATOR']).optional(),keyFingerprint:z.string().regex(/^[a-f0-9]{64}$/).optional(),matrix:z.literal('waypoints-matrix-v1').optional(),signature:opaque
+ command:z.string().max(80),keyStatus:z.enum(['READY','PROXY_KEY_MISSING','PROXY_KEY_INVALID','PROXY_KEY_MISMATCH']),environment:z.enum(['LIVE','SIMULATOR']).optional(),keyFingerprint:z.string().regex(/^[a-f0-9]{64}$/).optional(),matrix:z.enum(['waypoints-matrix-v1','gps-matrix-v1']).optional(),signature:opaque
 });
 export type ProxyVersionDiagnostic='PROXY_CAPABILITY_SCHEMA_INVALID'|'PROXY_BUILD_MISMATCH'|'PROXY_SDK_COMMIT_MISMATCH';
 export type ProxyState={proxySupport:string;proxyBuild?:string;proxySdkCommit?:string;proxyVersionDiagnostic?:ProxyVersionDiagnostic};
@@ -57,7 +59,7 @@ export async function probeWaypointsProxy(env:Env,config=liveTeslaConfiguration(
  if(invalid)throw new Failure(invalid,503);
  const origin=new URL(config.waypointsProxyOrigin!).origin,key=await crypto.subtle.importKey('raw',from64(proxySecret(env,config)!),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
  if(fault!=='normal'&&config.environment!=='SIMULATOR')throw new Failure('PROXY_NOT_CONFIGURED',503);
- const capability=['sdk-version','environment'].includes(fault)?fault:config.matrixCapability?'waypoints-matrix':config.vcpTrialCapability?'vcp-trial':config.extendedCapability?'extended':'';
+ const capability=['sdk-version','environment'].includes(fault)?fault:config.gpsMatrixCapability?'gps-matrix':config.matrixCapability?'waypoints-matrix':config.vcpTrialCapability?'vcp-trial':config.extendedCapability?'extended':'';
  const path=(config.proxyPathPrefix??'')+'/capabilities'+(capability?'/'+capability:''),requestNonce=nonce();
  let request;
  try{
@@ -76,10 +78,10 @@ export async function probeWaypointsProxy(env:Env,config=liveTeslaConfiguration(
  const parsed=capabilitySchema.safeParse(request.data);
  if(!parsed.success)throw new ProxyVersionFailure('PROXY_CAPABILITY_SCHEMA_INVALID');
  const c=parsed.data;
- if(config.matrixCapability&&!c.matrix)throw new Failure('PROXY_COMMAND_UNSUPPORTED',503);
+ if(config.matrixCapability&&c.matrix!==(config.gpsMatrixCapability?'gps-matrix-v1':'waypoints-matrix-v1'))throw new Failure('PROXY_COMMAND_UNSUPPORTED',503);
  const proof=[c.matrix?'capability-v3':c.environment?'capability-v2':'capability-v1',requestNonce,c.instance,c.build,c.sdkCommit,c.command,c.keyStatus,...(c.environment?[c.environment,c.keyFingerprint??'']:[]),...(c.matrix?[c.matrix]:[])].join('\n');
  if(!await crypto.subtle.verify('HMAC',key,from64(c.signature),bytes(proof)))throw new Failure('PROXY_AUTH_FAILED',403);
- if(c.command!==command)throw new Failure('PROXY_COMMAND_UNSUPPORTED',503);
+ if(c.command!==(config.gpsMatrixCapability?gpsCommand:command))throw new Failure('PROXY_COMMAND_UNSUPPORTED',503);
  if((config.extendedCapability&&!c.environment)||(c.environment??'LIVE')!==config.environment)throw new Failure('PROXY_ENVIRONMENT_MISMATCH',503);
  if(c.build!==config.expectedProxyBuild)throw new ProxyVersionFailure('PROXY_BUILD_MISMATCH');
  if(c.sdkCommit!==config.expectedSdkCommit)throw new ProxyVersionFailure('PROXY_SDK_COMMIT_MISMATCH');
@@ -110,7 +112,7 @@ export async function postSignedWaypoints(proxy:ReadyProxy,vehiclePath:string,bo
  const simulator=proxy.config.environment==='SIMULATOR';
  if(virtualVin.test(vehiclePath.split('/').at(-1)!)!==simulator||virtualAccess.test(token)!==simulator||
     (!simulator&&!proxy.config.allowRealVehicleCommands))throw new Failure('INVALID_DESTINATION');
- const path=(proxy.config.proxyPathPrefix??'')+vehiclePath+'/command/'+command,text=JSON.stringify(body);
+ const path=(proxy.config.proxyPathPrefix??'')+vehiclePath+(proxy.config.gpsMatrixCapability?'/trial/signed-gps':'/command/'+command),text=JSON.stringify(body);
  let response;
  try{response=await httpJson(proxy.origin+(proxy.config.gatewayProxyPath??'')+path,teslaRequestHeaders(proxy.config,{method:'POST',headers:await signedHeaders(proxy.key,'POST',path,proxy.instance,text,'Bearer '+token,nonce()),body:text}),proxy.config.commandTimeoutMs,{maxBytes:4000});}
  catch(error){throw new Failure(error instanceof Failure&&error.code==='UPSTREAM_TIMEOUT'?'COMMAND_TIMEOUT':'COMMAND_RESULT_UNKNOWN');}

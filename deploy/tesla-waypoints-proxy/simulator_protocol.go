@@ -10,12 +10,15 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"hash"
+	"math"
 	"time"
 
 	car "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/carserver"
 	sig "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/signatures"
 	vcp "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/universalmessage"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -165,13 +168,20 @@ func (v *fakeVehicle) handleVCP(raw []byte, pairedKey []byte) ([]byte, string) {
 	if decodeErr != nil || domain != vcp.Domain_DOMAIN_INFOTAINMENT {
 		return fault(vcp.MessageFault_E_MESSAGEFAULT_ERROR_INVALID_COMMAND)
 	}
-	nav := action.GetVehicleAction().GetNavigationWaypointsRequest()
-	if nav == nil || nav.Waypoints == "" {
+	vehicleAction := action.GetVehicleAction()
+	if vehicleAction == nil {
 		return fault(vcp.MessageFault_E_MESSAGEFAULT_ERROR_INVALID_COMMAND)
 	}
-	v.Trace.Protobuf = "NavigationWaypointsRequest"
 	navStarted := time.Now()
-	v.updateNavigation(nav.Waypoints)
+	if nav := vehicleAction.GetNavigationWaypointsRequest(); nav != nil && nav.Waypoints != "" {
+		v.Trace.Protobuf = "NavigationWaypointsRequest"
+		v.updateNavigation(nav.Waypoints)
+	} else if lat, lon, ok := decodeSimulatorGPS(vehicleAction.ProtoReflect().GetUnknown()); ok {
+		v.Trace.Protobuf = "NavigationGpsRequest"
+		v.updateNavigation(fmt.Sprintf("%f,%f", lat, lon))
+	} else {
+		return fault(vcp.MessageFault_E_MESSAGEFAULT_ERROR_INVALID_COMMAND)
+	}
 	timePhase(&v.Trace.NavigationMs, navStarted)
 	response, _ := proto.Marshal(&car.Response{ActionStatus: &car.ActionStatus{}})
 	if req.Flags&(1<<vcp.Flags_FLAG_ENCRYPT_RESPONSE) != 0 {
@@ -198,4 +208,36 @@ func (v *fakeVehicle) handleVCP(raw []byte, pairedKey []byte) ([]byte, string) {
 	}
 	reply.Payload = &vcp.RoutableMessage_ProtobufMessageAsBytes{ProtobufMessageAsBytes: response}
 	return pack("")
+}
+
+// The simulator reads the GPS message independently of the sender's encoder.
+// This fixture supports only the replacement order used by T-06D.
+func decodeSimulatorGPS(wire []byte) (lat, lon float64, ok bool) {
+	tag, kind, n := protowire.ConsumeTag(wire)
+	if n < 0 || tag != 53 || kind != protowire.BytesType {
+		return 0, 0, false
+	}
+	payload, length := protowire.ConsumeBytes(wire[n:])
+	if length < 0 || n+length != len(wire) {
+		return 0, 0, false
+	}
+	var last protowire.Number
+	for len(payload) > 0 {
+		field, fieldKind, tagSize := protowire.ConsumeTag(payload)
+		if tagSize < 0 || field <= last || field > 2 || fieldKind != protowire.Fixed64Type {
+			return 0, 0, false
+		}
+		value, valueSize := protowire.ConsumeFixed64(payload[tagSize:])
+		if valueSize < 0 {
+			return 0, 0, false
+		}
+		if field == 1 {
+			lat = math.Float64frombits(value)
+		} else {
+			lon = math.Float64frombits(value)
+		}
+		last = field
+		payload = payload[tagSize+valueSize:]
+	}
+	return lat, lon, validGPSCoordinates(lat, lon)
 }

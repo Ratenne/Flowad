@@ -2,15 +2,20 @@ import {z} from 'zod';
 import type {Env,TrialPlaceEvidence} from './types';
 import {bytes,decrypt,encrypt,Failure,now,url64} from './utils';
 
-export const matrixCase=z.enum(['T-01','T-02A','T-02B','T-02C','T-02D','T-03A','T-03B','T-04A','T-04B','T-04C','T-04D','T-05B','T-05C','T-05D']);
+export const matrixCase=z.enum(['T-01','T-02A','T-02B','T-02C','T-02D','T-03A','T-03B','T-04A','T-04B','T-04C','T-04D','T-05B','T-05C','T-05D','T-06C','T-06D','T-06E']);
 export type MatrixCase=z.infer<typeof matrixCase>;
 export const matrixCounts:Record<MatrixCase,number>={
  'T-01':1,'T-02A':2,'T-02B':2,'T-02C':3,'T-02D':3,'T-03A':2,'T-03B':1,
- 'T-04A':2,'T-04B':2,'T-04C':2,'T-04D':2,'T-05B':3,'T-05C':3,'T-05D':3
+ 'T-04A':2,'T-04B':2,'T-04C':2,'T-04D':2,'T-05B':3,'T-05C':3,'T-05D':3,'T-06C':1,'T-06D':1,'T-06E':1
 };
-export const restCase=(id:MatrixCase)=>id.startsWith('T-05');
+export const gpsRestCase=(id:MatrixCase)=>id==='T-06C'||id==='T-06E';
+export const restCase=(id:MatrixCase)=>gpsRestCase(id)||id.startsWith('T-05');
 export function matrixWire(id:MatrixCase,places:(TrialPlaceEvidence&{name?:string})[],timestampMs:number){
  if(places.length!==matrixCounts[id])throw new Failure('INVALID_REQUEST');
+ if(gpsRestCase(id)||id==='T-06D'){
+  const {latitude:lat,longitude:lon}=places[0].location;
+  return {command:'navigation_gps_request',body:{lat,lon,order:0,...(id==='T-06D'?{test_case:id}:{})}} as const;
+ }
  const coordinates=places.map(({location:{latitude,longitude}})=>[latitude,longitude].map(value=>
   value.toFixed(9).replace(/\.?0+$/u,'')).join(','));
  if(restCase(id)){

@@ -426,6 +426,7 @@ function matrixUpstream(command:()=>Response|Promise<Response>=()=>json(matrixRe
 }}})){
  return external((url,init)=>{
   if(url.endsWith('/capabilities/waypoints-matrix'))return proxyCapability(init,{environment:'LIVE',matrix:'waypoints-matrix-v1'});
+  if(url.endsWith('/capabilities/gps-matrix'))return proxyCapability(init,{environment:'LIVE',matrix:'gps-matrix-v1',command:'navigation_gps_request'});
   if(url.endsWith('/preview/waypoints-matrix')){
    expect(new Headers(init?.headers).get('Authorization')).toBeNull();
    expect(init?.method).toBe('POST');
@@ -436,7 +437,7 @@ function matrixUpstream(command:()=>Response|Promise<Response>=()=>json(matrixRe
    expect(JSON.parse(String(init?.body))).toEqual({vins:['TEST-VIN']});
    return metadata();
   }
-  if(url.includes('/command/'))return command();
+  if(url.includes('/command/')||url.endsWith('/trial/signed-gps'))return command();
   if(url.includes('/v1/places/'))return json(place(new URL(url).pathname.split('/').at(-1)!));
   if(url.endsWith('/vehicles/TEST-VIN'))return online();
   throw Error('unexpected upstream');
@@ -545,6 +546,60 @@ it('keeps a sent command with missing ActionStatus unknown and does not retry',a
  expect(await a.trial('send',a.approve)).toMatchObject({attemptedCommands:1,acceptedCommands:0,apiStatus:'RESULT_UNKNOWN',pending:true});
  expect(await a.trial('send',a.approve)).toMatchObject({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND'});
  expect(commandCalls(fn)).toHaveLength(1);
+});
+
+const gpsFleetStatus=(required:boolean|null)=>json({response:{vehicle_info:{'TEST-VIN':{vehicle_command_protocol_required:required}}}});
+const gpsDispatch=(fn:ReturnType<typeof matrixUpstream>)=>fn.mock.calls.filter(([url])=>
+ String(url).endsWith('/command/navigation_gps_request')||String(url).endsWith('/trial/signed-gps'));
+
+it.each([true,null])('blocks T-06C when Fleet VCP requirement is %s',async required=>{
+ const fn=matrixUpstream(undefined,()=>gpsFleetStatus(required));
+ const a=await prepareMatrix('T-06C',ids.slice(0,1),true);
+ const error=required?'COMMAND_PROTOCOL_REQUIRED':'VCP_REQUIREMENT_UNKNOWN';
+ expect(a.p).toMatchObject({canSend:false,blockers:[error],command:'navigation_gps_request'});
+ expect(await a.trial('send',a.approve)).toMatchObject({error});
+ expect(gpsDispatch(fn)).toHaveLength(0);
+});
+
+it('rechecks unsigned GPS eligibility before claiming the run',async()=>{
+ let calls=0;
+ const fn=matrixUpstream(undefined,()=>gpsFleetStatus(++calls>1));
+ const a=await prepareMatrix('T-06C',ids.slice(0,1),true);
+ expect(a.p).toMatchObject({canSend:true});
+ expect(await a.trial('send',a.approve)).toMatchObject({error:'COMMAND_PROTOCOL_REQUIRED',attemptedCommands:0});
+ expect(gpsDispatch(fn)).toHaveLength(0);
+});
+
+it.each([
+ ['T-06C',false,'/command/navigation_gps_request','FLEET_REST'],
+ ['T-06D',true,'/trial/signed-gps','SIGNED_GPS_PROXY'],
+] as const)('sends %s to the approved transport once with the same GPS coordinates',async(testCase,required,suffix,transport)=>{
+ const fn=matrixUpstream(undefined,()=>gpsFleetStatus(required));
+ const a=await prepareMatrix(testCase,ids.slice(0,1),true);
+ const body={lat:37.5,lon:127.1,order:0,...(required?{test_case:testCase}:{})};
+ expect(a.p).toMatchObject({canSend:true,command:'navigation_gps_request',transport,attemptedCommands:0,dryRun:{body}});
+ expect(gpsDispatch(fn)).toHaveLength(0);
+ expect(await a.trial('send',a.approve)).toMatchObject({apiStatus:'ACCEPTED',attemptedCommands:1,transport});
+ expect(await a.trial('send',a.approve)).toMatchObject({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND'});
+ expect(gpsDispatch(fn)).toHaveLength(1);
+ expect(String(gpsDispatch(fn)[0][0])).toBe((required?proxyOrigin:'https://fleet-api.prd.na.vn.cloud.tesla.com')+'/api/1/vehicles/TEST-VIN'+suffix);
+ expect(JSON.parse(String(gpsDispatch(fn)[0][1]?.body))).toEqual(body);
+});
+
+it('uses the T-06E endpoint for one approved coordinate and rejects multiple places',async()=>{
+ const fn=matrixUpstream(undefined,()=>gpsFleetStatus(false));
+ const a=await prepareMatrix('T-06E',ids.slice(0,1),true);
+ const payload={lat:37.5,lon:127.1,order:0};
+ expect(a.p).toMatchObject({canSend:true,command:'navigation_gps_request',transport:'FLEET_REST',dryRun:{body:payload}});
+ await a.trial('verify',{placeId:ids[1]});
+ expect(await a.trial('dry-run',{testCase:'T-06E',placeIds:ids.slice(0,2)})).toMatchObject({error:'INVALID_REQUEST'});
+ expect(await a.trial('send',a.approve)).toMatchObject({error:'INVALID_REQUEST'});
+ expect(await a.trial('navigation_gps_request',{...a.approve,approval:'invalid'})).toMatchObject({error:'WAYPOINTS_TRIAL_APPROVAL_REQUIRED'});
+ expect(gpsDispatch(fn)).toHaveLength(0);
+ expect(await a.trial('navigation_gps_request',a.approve)).toMatchObject({apiStatus:'ACCEPTED',attemptedCommands:1});
+ expect(await a.trial('navigation_gps_request',a.approve)).toMatchObject({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND'});
+ expect(gpsDispatch(fn)).toHaveLength(1);
+ expect(JSON.parse(String(gpsDispatch(fn)[0][1]?.body))).toEqual(payload);
 });
 
 it('requires the additive matrix capability and rejects matrix cases on the operational route',async()=>{

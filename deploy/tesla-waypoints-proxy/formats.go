@@ -30,6 +30,16 @@ func validateMatrixRequest(input waypointRequest) error {
 	if input.Format != "" || len(input.Waypoints) > 4096 {
 		return invalid
 	}
+	if input.TestCase == "T-06D" {
+		if input.Waypoints != "" || input.TripPlan != nil || input.Latitude == nil || input.Longitude == nil ||
+			input.Order == nil || *input.Order != 0 || !validGPSCoordinates(*input.Latitude, *input.Longitude) {
+			return errors.New("invalid GPS matrix action")
+		}
+		return nil
+	}
+	if input.Latitude != nil || input.Longitude != nil || input.Order != nil {
+		return invalid
+	}
 	if pattern := matrixCoordinatePatterns[input.TestCase]; pattern != nil {
 		parts := pattern.FindStringSubmatch(input.Waypoints)
 		if parts == nil || input.TripPlan != nil {
@@ -53,6 +63,10 @@ func validateMatrixRequest(input waypointRequest) error {
 		}
 	}
 	return nil
+}
+
+func validGPSCoordinates(lat, lon float64) bool {
+	return math.Abs(lat) <= 90 && math.Abs(lon) <= 180
 }
 
 func validateCoordinateRefIDs(wire string) error {

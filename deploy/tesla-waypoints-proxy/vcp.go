@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	carserver "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/carserver"
 	universal "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/universalmessage"
 	"github.com/teslamotors/vehicle-command/pkg/vehicle"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -43,6 +45,22 @@ type decodedNavigationResponse struct {
 
 // The command preview and the signed send use the same Action encoding.
 func marshalMatrixAction(request waypointRequest) ([]byte, error) {
+	if request.TestCase == "T-06D" {
+		if err := validateMatrixRequest(request); err != nil {
+			return nil, err
+		}
+		// Teslemetry NavigationGpsRequest: VehicleAction tag 53, fixed64 lat/lon at 1/2.
+		// Order 0 (Replace) is the proto3 default and is omitted on the wire.
+		var gps []byte
+		for index, value := range []float64{*request.Latitude, *request.Longitude} {
+			if value != 0 {
+				gps = protowire.AppendTag(gps, protowire.Number(index+1), protowire.Fixed64Type)
+				gps = protowire.AppendFixed64(gps, math.Float64bits(value))
+			}
+		}
+		vehicleAction := protowire.AppendBytes(protowire.AppendTag(nil, 53, protowire.BytesType), gps)
+		return protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), vehicleAction), nil
+	}
 	waypoints := &carserver.NavigationWaypointsRequest{Waypoints: request.Waypoints}
 	if options := request.TripPlan; options != nil {
 		waypoints.TripPlanOptions = &carserver.NavigationWaypointsRequest_TripPlanOptions{

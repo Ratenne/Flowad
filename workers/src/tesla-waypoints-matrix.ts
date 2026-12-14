@@ -61,6 +61,7 @@ export class MatrixRuns {
  async read(id:string){
   const row=await this.env.DB.prepare('SELECT ciphertext FROM tesla_waypoints_runs WHERE id=? AND owner=?').bind(id,this.owner).first<{ciphertext:string}>();
   if(!row)throw new Failure('PLAN_EXPIRED');
-  return decrypt<unknown>(row.ciphertext,this.env.TOKEN_ENCRYPTION_KEY,id);
+  const saved=await decrypt<Record<string,unknown>>(row.ciphertext,this.env.TOKEN_ENCRYPTION_KEY,id);
+  return {firmwareVersion:null,vehicleCommandProtocolRequired:null,...saved};
  }
 }

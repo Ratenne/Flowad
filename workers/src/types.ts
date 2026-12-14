@@ -114,6 +114,7 @@ export interface WaypointsTrial {
     id:import('./tesla-waypoints-matrix').MatrixCase;
     timestampMs:number;
     vehicleRef:string;
+    vehicleStatus?:import('./tesla-client').TrialVehicleStatus;
     wire:ReturnType<typeof import('./tesla-waypoints-matrix').matrixWire>;
     action?:{actionHex:string;actionBytes:number};
     placeLabels:string[];

@@ -7,6 +7,9 @@ import {liveTeslaConfiguration,teslaRequestHeaders,teslaUpstream,virtualAccess,v
 const tokens=z.object({access_token:z.string().min(1),refresh_token:z.string().min(1),expires_in:z.number().int().positive(),scope:z.string().optional()});
 export type TokenResponse=z.infer<typeof tokens>;
 export interface CommandDiagnostics {httpStatus:number;result:boolean|null;reason:string|null}
+export interface TrialVehicleStatus {firmwareVersion:string|null;vehicleCommandProtocolRequired:boolean|null}
+const fleetStatusPayload=z.object({response:z.object({vehicle_info:z.record(z.string(),z.unknown())})});
+const firmwareVersion=z.string().regex(/^\d{4}(?:\.\d{1,4}){1,4}(?: [a-f0-9]{6,40})?$/i);
 const safeReasons=new Set(['','vehicle unavailable','vehicle offline','vehicle asleep','not supported','invalid_command','not authorized','timeout','could_not_parse','not_implemented']);
 const commandDiagnosticPayload=z.object({
  response:z.object({result:z.unknown().optional(),reason:z.unknown().optional()}).nullish(),error:z.unknown().optional()
@@ -93,6 +96,23 @@ export class TeslaClient {
   async get(path: string) {
     this.checkVehiclePath(path);
     return this.request(this.config.fleetApiOrigin+path,{headers:{Authorization:`Bearer ${await this.access()}`}});
+  }
+  async trialVehicleStatus(vin:string):Promise<TrialVehicleStatus>{
+    if(this.config.environment!=='LIVE'||!(/^[A-Za-z0-9_-]+$/).test(vin))throw new Failure('INVALID_DESTINATION');
+    this.checkVehiclePath('/api/1/vehicles/'+vin);
+    const fallback={firmwareVersion:null,vehicleCommandProtocolRequired:null};
+    try{
+      const raw=await this.request(this.config.fleetApiOrigin+'/api/1/vehicles/fleet_status',
+        {method:'POST',headers:{Authorization:'Bearer '+await this.access(),'Content-Type':'application/json'},body:JSON.stringify({vins:[vin]})});
+      const vehicles=fleetStatusPayload.safeParse(raw);
+      const entry=z.object({firmware_version:z.unknown().optional(),vehicle_command_protocol_required:z.unknown().optional()})
+        .safeParse(vehicles.data?.response.vehicle_info[vin]);
+      return {firmwareVersion:firmwareVersion.safeParse(entry.data?.firmware_version).data??null,
+        vehicleCommandProtocolRequired:z.boolean().safeParse(entry.data?.vehicle_command_protocol_required).data??null};
+    }catch(error){
+      if(error instanceof Failure&&['REAUTH_REQUIRED','NOT_CONNECTED'].includes(error.code))throw error;
+      return fallback;
+    }
   }
   async command(path: string, body: unknown, observe?:(data:CommandDiagnostics)=>void) {
     if(!/^\/api\/1\/vehicles\/[^/]+\/command\/navigation_gps_request$/.test(path))throw new Failure('UNSUPPORTED_COMMAND');

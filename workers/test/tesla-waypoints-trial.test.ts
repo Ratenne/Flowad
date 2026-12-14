@@ -421,13 +421,20 @@ it('accepts a valid legacy Capability for Custom Place IDs with the extended fla
 const matrixReply={signedCommandAttempted:true,teslaHttpStatus:200,response:{result:true},vcpDiagnostics:{
  sessionRequests:1,signedActions:1,responseBytes:50,decoded:{decodeStatus:'DECODED',responseAuth:'VERIFIED',actionStatus:0}
 }};
-function matrixUpstream(command:()=>Response|Promise<Response>=()=>json(matrixReply)){
+function matrixUpstream(command:()=>Response|Promise<Response>=()=>json(matrixReply),metadata=()=>json({response:{vehicle_info:{
+ 'TEST-VIN':{firmware_version:'2026.38.3',vehicle_command_protocol_required:true}
+}}})){
  return external((url,init)=>{
   if(url.endsWith('/capabilities/waypoints-matrix'))return proxyCapability(init,{environment:'LIVE',matrix:'waypoints-matrix-v1'});
   if(url.endsWith('/preview/waypoints-matrix')){
    expect(new Headers(init?.headers).get('Authorization')).toBeNull();
    expect(init?.method).toBe('POST');
    return json({actionHex:'1203d20500',actionBytes:5});
+  }
+  if(url.endsWith('/vehicles/fleet_status')){
+   expect(init?.method).toBe('POST');
+   expect(JSON.parse(String(init?.body))).toEqual({vins:['TEST-VIN']});
+   return metadata();
   }
   if(url.includes('/command/'))return command();
   if(url.includes('/v1/places/'))return json(place(new URL(url).pathname.split('/').at(-1)!));
@@ -454,11 +461,13 @@ it.each([
  ['T-04B',2,'37.5,127.1,37.5,127.1',false],
  ['T-04C',2,'37.5,127.1|37.5,127.1',false],
  ['T-04D',2,'lat:37.5,lon:127.1;lat:37.5,lon:127.1',false],
-] as const)('authenticates and previews %s with no vehicle request',async(testCase,count,waypoints,options)=>{
+] as const)('authenticates and previews %s without dispatching a command',async(testCase,count,waypoints,options)=>{
  const fn=matrixUpstream();
  const a=await prepareMatrix(testCase,ids.slice(0,count));
  const body={test_case:testCase,waypoints,...(options?{trip_plan_options:{destination_start_soe:80,destination_arrival_soe:50}}:{})};
  expect(a.p).toMatchObject({testCase,mode:'WAYPOINTS_MATRIX',canSend:false,finalStatus:'DRY_RUN_PASSED',attemptedCommands:0,dryRun:{body,unsignedAction:{actionBytes:5}}});
+ expect(a.p).toMatchObject({firmwareVersion:'2026.38.3',vehicleCommandProtocolRequired:true});
+ expect(fn.mock.calls.filter(([url])=>String(url).endsWith('/vehicles/fleet_status'))).toHaveLength(1);
  const previews=fn.mock.calls.filter(([url])=>String(url).endsWith('/preview/waypoints-matrix'));
  expect(previews).toHaveLength(1);
  expect(JSON.parse(String(previews[0][1]?.body))).toEqual(body);
@@ -508,7 +517,8 @@ it('requires an approval, serializes attempts across sessions and saves the resu
  expect(reported).toMatchObject({finalStatus:'MULTI_WAYPOINTS_SUCCESS'});
  await first.trial('reset',{planId:first.p.planId,reviewed:true});
  const exported=await first.trial('result',{planId:first.p.planId});
- expect(exported).toMatchObject({testRunId:first.p.planId,testCase:'T-02C',requestedOrder:ids,finalStatus:'MULTI_WAYPOINTS_SUCCESS'});
+ expect(exported).toMatchObject({testRunId:first.p.planId,testCase:'T-02C',requestedOrder:ids,finalStatus:'MULTI_WAYPOINTS_SUCCESS',
+  firmwareVersion:'2026.38.3',vehicleCommandProtocolRequired:true});
  expect(JSON.stringify(exported)).not.toMatch(/test-access|test-refresh|TEST-VIN|approval|accessCode/);
  expect(await second.trial('result',{planId:first.p.planId})).toMatchObject({error:'PLAN_EXPIRED'});
  const row=await first.env.DB.prepare('SELECT attempted,ciphertext,vehicle_key FROM tesla_waypoints_runs WHERE id=?')
@@ -516,6 +526,16 @@ it('requires an approval, serializes attempts across sessions and saves the resu
  expect(row?.attempted).toBe(1);
  expect(row?.ciphertext).not.toContain(ids[0]);
  expect(row?.vehicle_key).not.toContain('TEST-VIN');
+});
+
+it.each([
+ [json({response:{vehicle_info:{'TEST-VIN':{vehicle_command_protocol_required:false}}}}),false],
+ [json({},403),null]
+])('preserves false or marks unavailable Fleet vehicle metadata unknown',async(metadata,required)=>{
+ const fn=matrixUpstream(undefined,()=>metadata);
+ const a=await prepareMatrix('T-01',ids.slice(0,1),true);
+ expect(await a.trial('result',{planId:a.p.planId})).toMatchObject({firmwareVersion:null,vehicleCommandProtocolRequired:required});
+ expect(commandCalls(fn)).toHaveLength(0);
 });
 
 it('keeps a sent command with missing ActionStatus unknown and does not retry',async()=>{

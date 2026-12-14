@@ -171,6 +171,8 @@ function render(){
  $('summary').textContent=preview?[
   preview.vehicleName,preview.command,preview.implementation,preview.pythonProfile,
   preview.vcpCase||preview.testCase,preview.placeLabels?.join(' → '),
+  preview.testCase?'펌웨어 '+(preview.firmwareVersion??'미확인')+' · VCP '+(preview.vehicleCommandProtocolRequired===true?'필요':
+   preview.vehicleCommandProtocolRequired===false?'필수 아님':'요건 미확인'):'',
   preview.dryRun?.body?.format?`좌표 또는 문자열 입력 · API 명령 예정 ${preview.dryRun?.plannedCommandCount??0}회`:`경유지 ${preview.placeCount}개 · Place ID 검증 ${preview.verifiedCount}/${preview.placeCount} · API 명령 예정 ${preview.dryRun?.plannedCommandCount??0}회`,
   preview.transport==='SIGNED_WAYPOINTS_PROXY'?['WAYPOINTS 서명 프록시',preview.proxyBuild,preview.proxySupport==='SUPPORTED'?'지원 확인':null].filter(Boolean).join(' · '):'',
   preview.transport==='FLEET_REST'?'Fleet REST · URL 본문 미리보기':'',

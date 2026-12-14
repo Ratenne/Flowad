@@ -143,6 +143,8 @@ function view(p:TrialPlan,s:Session,env:Env){
  const count=order.length;
  return {planId:p.id,mode:p.mode,strategy:'WAYPOINTS',command:wire.command,vehicleName:trial.vehicleName,
   ...(trial.matrix?{testCase:trial.matrix.id,placeLabels:trial.matrix.placeLabels,finalStatus:matrixStatus(p),
+   firmwareVersion:trial.matrix.vehicleStatus?.firmwareVersion??null,
+   vehicleCommandProtocolRequired:trial.matrix.vehicleStatus?.vehicleCommandProtocolRequired??null,
    commandDispatch:trial.matrix.commandDispatch}:{}),
   vcpCase:trial.vcpCase,
   stopCount:count,implementation:trial.implementation??'custom',pythonProfile:trial.pythonProfile,commandCount:1,schemaValidated,wireRequests:[wire],fulfillsSingleRequestGoal:true,
@@ -165,7 +167,8 @@ function resultSnapshot(p:TrialPlan,s:Session,env:Env){
  return {testRunId:p.id,testCase:result.testCase,environment:'LIVE',createdAt:new Date(p.waypointsTrial.matrix!.timestampMs).toISOString(),
   region:'NA',transport:result.transport,command:result.command,requestedOrder:result.requestedOrder,
   placeCount:result.placeCount,proxyBuild:result.proxyBuild,proxySupport:result.proxySupport,proxySdkCommit:result.proxySdkCommit,
-  vehicleRef:p.waypointsTrial.matrix!.vehicleRef,dryRun:{status,schemaValidated,plannedCommandCount,body,unsignedAction},
+  vehicleRef:p.waypointsTrial.matrix!.vehicleRef,firmwareVersion:result.firmwareVersion,
+  vehicleCommandProtocolRequired:result.vehicleCommandProtocolRequired,dryRun:{status,schemaValidated,plannedCommandCount,body,unsignedAction},
   attemptedCommands:result.attemptedCommands,acceptedCommands:result.acceptedCommands,
   commandDispatch:result.commandDispatch,diagnostics:result.diagnostics,apiStatus:result.apiStatus,error:result.error,
   observation:result.observation,finalStatus:result.finalStatus};
@@ -290,6 +293,7 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   }else proxyState=await waypointsProxyState(c.env,legacyProxyConfig);
   const vehicleKey=input.testCase?await matrixVehicleKey(c.env,s.vehicles[vehicle]):'';
   const matrix=input.testCase?{id:input.testCase,timestampMs,action,vehicleRef:vehicleKey.slice(0,16),
+   vehicleStatus:await new TeslaClient(c.env,l).trialVehicleStatus(s.vehicles[vehicle]),
    wire:wire as NonNullable<WaypointsTrial['matrix']>['wire'],
    placeLabels:matrixPlaces.map(place=>place.name||place.id)}:undefined;
   const p:TrialPlan={id,mode:matrix?'WAYPOINTS_MATRIX':mode,vehicle,expires:Math.min(now()+300,...matches.map(p=>p!.expires)),
@@ -321,6 +325,7 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   const diagnostics:NonNullable<WaypointsTrial['diagnostics']>={httpStatus:null,result:null,reason:null,elapsedMs:null};
   t.diagnostics=diagnostics;
   try{
+   if(t.matrix&&!t.matrix.vehicleStatus)t.matrix.vehicleStatus=await client.trialVehicleStatus(s.vehicles[vehicle]);
    const state=z.object({response:z.object({state:z.string()})}).safeParse(await client.get(path));
    if(!state.success)throw new Failure('INVALID_RESPONSE');
    if(state.data.response.state!=='online')throw new Failure('OFFLINE_OR_ASLEEP');

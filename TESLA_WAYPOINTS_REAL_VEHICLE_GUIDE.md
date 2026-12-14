@@ -2,7 +2,7 @@
 
 2026-12-14 · 1단계 준비 문서. 아래 확장 매트릭스의 실차 절차는 2단계 이후 해당 기능과 배포를 검증한 뒤 적용한다. 현재 운영 화면에서는 공개 정적 화면과 시험 활성 상태를 확인했다. 서버의 인증된 Dry Run, 차량 계정 조회 및 차량 전송은 이번에 실행하지 않았다.
 
-2단계 로컬 빌드는 별도 플래그가 없으면 매트릭스 실차 전송을 차단한다. 이번 운영 확인은 사용자가 승인한 환경에서 Dry Run까지만 진행한다. [원격 확인 순서](TESLA_WAYPOINTS_IMPLEMENTATION_REPORT.md#원격-dry-run에서-차량-소유자가-할-일)
+매트릭스는 전송 플래그가 켜져 있어도 Dry Run과 사용자의 차량·케이스·장소 확인을 거친 뒤에만 실차 요청을 시작한다. 사용자가 화면에서 직접 실행한다. [원격 확인 순서](TESLA_WAYPOINTS_IMPLEMENTATION_REPORT.md#원격-dry-run에서-차량-소유자가-할-일)
 
 ## 대상 차량과 사전 점검
 
@@ -13,7 +13,7 @@
 
 1. 차량을 안전한 위치에 정차하고 기어 위치 P를 확인한다. 진행 중인 경로와 팝업이 있는지 기록한다. 옵션 A/B 비교는 같은 초기 화면에서 시작한다.
 2. HTTPS 시험 화면에 접속해 승인된 시험 계정으로 Tesla 연결과 내비 권한을 확인하고 두 차량 중 하나를 선택한다. 실제 차량 이름·모델·연식·펌웨어를 확인하되 내보낼 기록에는 마스킹 식별자를 사용한다. [운영 시험 페이지](https://ravirgo.com/flowad/tesla-waypoints-trial)
-3. 차량별 `fleet_status`의 VCP 요건과 펌웨어를 확인한다. 이 조회는 확장 도입 후 사용할 계획이다. 기존 온라인 조회와 화면 P 표시는 별개다. Region은 배포의 Fleet 대상과 인증 구성을 확인한다. 현재 Flowad live 설정의 Fleet origin은 NA/아태 경로다. 생산국으로 Region이나 VCP 사용 여부를 정하지 않는다. [Tesla Fleet 상태](https://developer.tesla.com/docs/fleet-api/endpoints/vehicle-endpoints#fleet-status)
+3. 매트릭스 Dry Run은 선택 차량의 `fleet_status`에서 펌웨어와 VCP 필요 여부를 읽고 결과 JSON에 기록한다. Tesla가 값을 반환하지 않으면 해당 값은 `null`이다. 기존 온라인 조회와 화면 P 표시는 별개다. 현재 Flowad live 설정의 Fleet origin은 NA/아태 경로다. [Tesla Fleet 상태](https://developer.tesla.com/docs/fleet-api/endpoints/vehicle-endpoints#fleet-status)
 4. 사용자가 차량 잠금 메뉴나 Tesla 앱에서 Flowad 가상 키를 확인한다. Valet과 PIN to Drive 상태는 화면에서 확인해 기록하고 보안 설정은 그대로 둔다. 앱에서 확인할 수 없는 값은 UNKNOWN으로 남긴다. 가상 키, 차량 온라인, 정차 또는 전송 권한이 충족되지 않으면 전송 단계는 보류한다. [Tesla 가상 키](https://developer.tesla.com/docs/fleet-api/virtual-keys/overview)
 
 ## 케이스 실행과 화면 확인

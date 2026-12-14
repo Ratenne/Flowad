@@ -25,6 +25,7 @@ func TestSimulatorUsesRealSDKAndRejectsReplayedOrAlteredCommands(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) { testSimulatorSDK(t, "") })
 	t.Run("matrix", func(t *testing.T) { testSimulatorSDK(t, "T-02B") })
 	t.Run("signed GPS", func(t *testing.T) { testSimulatorSDK(t, "T-06D") })
+	t.Run("dedicated signed GPS", func(t *testing.T) { testSimulatorSDK(t, "T-06E") })
 }
 
 func testSimulatorSDK(t *testing.T, testCase string) {
@@ -64,7 +65,7 @@ func testSimulatorSDK(t *testing.T, testCase string) {
 	const wire = "refId:FlowadFixturePalace,refId:FlowadFixtureNamsan"
 	request := waypointRequest{Waypoints: wire, TripPlan: &tripPlanOptions{StartSOE: 80, ArrivalSOE: 50}, TestCase: testCase}
 	destination := "refId:FlowadFixtureNamsan"
-	if testCase == "T-06D" {
+	if testCase == "T-06D" || testCase == "T-06E" {
 		lat, lon, order := 37.5, -122.25, 0
 		request = waypointRequest{TestCase: testCase, Latitude: &lat, Longitude: &lon, Order: &order}
 		destination = "37.500000,-122.250000"
@@ -102,7 +103,7 @@ func testSimulatorSDK(t *testing.T, testCase string) {
 	if err := proto.Unmarshal(message.GetProtobufMessageAsBytes(), &action); err != nil {
 		t.Fatal(err)
 	}
-	if testCase == "T-06D" {
+	if request.isSignedGPS() {
 		if lat, lon, ok := decodeSimulatorGPS(action.GetVehicleAction().ProtoReflect().GetUnknown()); !ok || lat != 37.5 || lon != -122.25 {
 			t.Fatal("signed action did not carry the approved GPS destination")
 		}

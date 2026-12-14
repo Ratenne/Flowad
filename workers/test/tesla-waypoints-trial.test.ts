@@ -586,11 +586,12 @@ it.each([
  expect(JSON.parse(String(gpsDispatch(fn)[0][1]?.body))).toEqual(body);
 });
 
-it('uses the T-06E endpoint for one approved coordinate and rejects multiple places',async()=>{
- const fn=matrixUpstream(undefined,()=>gpsFleetStatus(false));
+it('signs one approved T-06E coordinate through its dedicated endpoint on a VCP-required vehicle',async()=>{
+ const fn=matrixUpstream(undefined,()=>gpsFleetStatus(true));
  const a=await prepareMatrix('T-06E',ids.slice(0,1),true);
- const payload={lat:37.5,lon:127.1,order:0};
- expect(a.p).toMatchObject({canSend:true,command:'navigation_gps_request',transport:'FLEET_REST',dryRun:{body:payload}});
+ const payload={lat:37.5,lon:127.1,order:0,test_case:'T-06E'};
+ expect(a.p).toMatchObject({canSend:true,command:'navigation_gps_request',transport:'SIGNED_GPS_PROXY',
+  vehicleCommandProtocolRequired:true,dryRun:{body:payload,unsignedAction:{actionBytes:5}}});
  await a.trial('verify',{placeId:ids[1]});
  expect(await a.trial('dry-run',{testCase:'T-06E',placeIds:ids.slice(0,2)})).toMatchObject({error:'INVALID_REQUEST'});
  expect(await a.trial('send',a.approve)).toMatchObject({error:'INVALID_REQUEST'});
@@ -599,7 +600,30 @@ it('uses the T-06E endpoint for one approved coordinate and rejects multiple pla
  expect(await a.trial('navigation_gps_request',a.approve)).toMatchObject({apiStatus:'ACCEPTED',attemptedCommands:1});
  expect(await a.trial('navigation_gps_request',a.approve)).toMatchObject({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND'});
  expect(gpsDispatch(fn)).toHaveLength(1);
+ expect(String(gpsDispatch(fn)[0][0])).toBe(proxyOrigin+'/api/1/vehicles/TEST-VIN/trial/signed-gps');
  expect(JSON.parse(String(gpsDispatch(fn)[0][1]?.body))).toEqual(payload);
+});
+
+it('requires a new Dry Run for a T-06E plan prepared before signing was enabled',async()=>{
+ const fn=matrixUpstream(undefined,()=>gpsFleetStatus(true));
+ const a=await prepareMatrix('T-06E',ids.slice(0,1),true);
+ const lease=await new Sessions(a.env).open(a.id);
+ const trial=lease.data.plan!.waypointsTrial!;
+ trial.proxyState={proxySupport:'REST_REQUEST_VALIDATED'};
+ delete trial.matrix!.action;
+ await lease.save(true);
+ expect(await a.trial('status')).toMatchObject({plan:{canSend:false,blockers:['DRY_RUN_REQUIRED']}});
+ expect(await a.trial('navigation_gps_request',a.approve)).toMatchObject({error:'DRY_RUN_REQUIRED'});
+ expect(gpsDispatch(fn)).toHaveLength(0);
+});
+
+it('does not repeat T-06E when the signed response has no ActionStatus',async()=>{
+ const fn=matrixUpstream(()=>json({...matrixReply,vcpDiagnostics:{...matrixReply.vcpDiagnostics,decoded:{
+  decodeStatus:'MISSING_ACTION_STATUS',responseAuth:'VERIFIED'}}}),()=>gpsFleetStatus(true));
+ const a=await prepareMatrix('T-06E',ids.slice(0,1),true);
+ expect(await a.trial('navigation_gps_request',a.approve)).toMatchObject({attemptedCommands:1,acceptedCommands:0,apiStatus:'RESULT_UNKNOWN',pending:true});
+ expect(await a.trial('navigation_gps_request',a.approve)).toMatchObject({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND'});
+ expect(gpsDispatch(fn)).toHaveLength(1);
 });
 
 it('requires the additive matrix capability and rejects matrix cases on the operational route',async()=>{

@@ -4,7 +4,7 @@
 
 2단계 로컬 구현에 T-01, T-02A–D, T-03A/B, T-04A–D 및 T-05B–D가 포함됐다. 아래 표는 조사 당시 판정을 보존한다. T-05 최소 구현의 URL에는 명시적 출발지를 넣지 않으며, 앞의 두 장소를 경유지, 마지막 장소를 목적지로 사용한다.
 
-GPS 비교 확장에는 T-06C·D와 T-06E가 포함된다. 세 케이스는 검증된 장소 한 곳과 `order:0`을 사용한다. C는 Fleet REST, D는 Custom Proxy의 서명된 INFOTAINMENT Action, E는 Flowad의 시험 전용 `POST /api/tesla/navigation/waypoints-trial/navigation_gps_request`를 통한 Fleet REST다. C/E의 실차 전송은 Tesla가 선택 차량의 VCP 필요 여부를 `false`로 확인했을 때만 허용한다. D는 Teslemetry 공개 스키마의 `VehicleAction` 태그 53 및 골든 데이터로 로컬 검증한다. [GPS 와이어 데이터](https://github.com/Teslemetry/tesla-protocol/blob/073fccaf8d4357723dff2d52b71f87d8bf69a2d0/fixtures/golden/navigation_gps_request.json)
+GPS 비교 확장에는 T-06C·D·E가 포함된다. 세 케이스는 검증된 장소 한 곳과 `order:0`을 사용한다. C는 Fleet REST이고 Tesla가 VCP 필요 여부를 `false`로 확인한 차량에서만 전송한다. D와 E는 같은 Custom Proxy의 서명된 INFOTAINMENT Action을 사용한다. D는 Flowad의 공통 매트릭스 `send` 경로를, E는 시험 전용 `POST /api/tesla/navigation/waypoints-trial/navigation_gps_request`를 검증한다. 두 서명 케이스는 Teslemetry 공개 스키마의 `VehicleAction` 태그 53과 같은 GPS 본문을 사용한다. [GPS 와이어 데이터](https://github.com/Teslemetry/tesla-protocol/blob/073fccaf8d4357723dff2d52b71f87d8bf69a2d0/fixtures/golden/navigation_gps_request.json)
 
 서울역, 인천국제공항, 광명역은 기존 Google Places 검색·상세 조회 결과에서 사용자가 실제 장소와 지점을 선택한다. Place ID, 이름, 위·경도 및 조회 시각을 해당 선택에 결합한다. 이 문서에는 임의 ID나 좌표를 등록하지 않았다. 아래 `P1…Pn`은 검증한 Place ID, `latN,lonN`은 해당 장소 좌표다. A그룹에서 마지막 ID가 최종 목적지다. Google URL 비교에서 출발지는 별도로 고정하고 같은 정차점과 최종 목적지를 사용한다.
 
@@ -30,7 +30,7 @@ GPS 비교 확장에는 T-06C·D와 T-06E가 포함된다. 세 케이스는 검�
 | T-06B | T-06A와 동일 장소·순서, 서명 전송 | VCP WAYPOINTS, PR #443 | T-02 재사용, 실차 조건부 | VCP와 화면 결과. 기존 서명 경로의 전송 횟수 Go 테스트 통과 |
 | T-06C | Fleet 직접 단일 GPS, `{lat,lon,order:0}` | REST, Tesla 공식 | VCP 미필수 차량만 실차 조건부 | 수락 시 단일 목적지. 실차 미실행 |
 | T-06D | 동일 GPS 위치, 서명 VCP | VCP, Teslemetry 태그 53·fixture | Custom Proxy capability 검증 후 실차 조건부 | 골든 데이터와 가상 Fleet에서 검증. 실차 미실행 |
-| T-06E | 승인된 단일 GPS 위치를 Flowad 시험 전용 엔드포인트로 요청 | Fleet REST, Tesla 공식 단일 GPS | VCP 미필수 차량만 실차 조건부 | REST 결과 및 단일 목적지 화면. 실차 미실행 |
+| T-06E | 승인된 단일 GPS 위치를 Flowad 시험 전용 엔드포인트로 요청 | T-06D와 같은 서명 VCP | Custom Proxy capability 검증 후 실차 조건부. 기존 REST Dry Run은 다시 실행 | 내부 액션 상태 및 단일 목적지 화면. 실차 미실행 |
 | T-07A | 태그 106 단일 좌표·목적지 | 커뮤니티 스키마 있음 | 후순위, 대상 Fleet 지원 `SOURCE_UNVERIFIED` | 실차 차단. wire 및 단일 메시지 구조 확인 |
 | T-07B | 태그 106에 복수 목적지 | 커뮤니티 스키마에 단일 목적지 필드 | 다중 계약 `SOURCE_UNVERIFIED` | 실차 차단. 반복 필드와 사용 사례 미확인 |
 | T-08A | 태그 69 경로 관련 액션 | 커뮤니티 스키마의 빈 메시지 | 의미·실차 지원 `SOURCE_UNVERIFIED` | 실차 차단. 경로 수정 근거 미확인 |

@@ -10,7 +10,7 @@ import {configured,TeslaClient} from './tesla-client';
 import {commandAcceptance,maxNavigationStops,waypointNavigationCommand} from './tesla-navigation';
 import type {Bindings,Env,Plan,Session,TrialPlaceEvidence,WaypointsTrial} from './types';
 import {bytes,Failure,hash,now} from './utils';
-import {gpsRestCase,matrixCase,matrixCounts,matrixVehicleKey,matrixWire,MatrixRuns,restCase} from './tesla-waypoints-matrix';
+import {gpsRestCase,matrixCase,matrixCounts,matrixVehicleKey,matrixWire,MatrixRuns,restCase,signedGPSCase} from './tesla-waypoints-matrix';
 
 export const waypointsActions=['status','search','verify','road-check','dry-run','send','report','reset','result'];
 export const trialGpsAction='navigation_gps_request';
@@ -122,7 +122,8 @@ function matrixStatus(p:TrialPlan){
  if(p.pending||p.status==='SENDING')return 'INCONCLUSIVE';
  if(p.status==='API_FAILED')return p.error==='COMMAND_REJECTED'?'COMMAND_REJECTED':
   p.error==='OFFLINE_OR_ASLEEP'?'PRECONDITION_FAILED':'API_REJECTED';
- return trial.proxyState?.proxySupport==='SUPPORTED'||trial.proxyState?.proxySupport==='REST_REQUEST_VALIDATED'?'DRY_RUN_PASSED':'DRY_RUN_FAILED';
+ const expectedSupport=trial.matrix&&restCase(trial.matrix.id)?'REST_REQUEST_VALIDATED':'SUPPORTED';
+ return trial.proxyState?.proxySupport===expectedSupport?'DRY_RUN_PASSED':'DRY_RUN_FAILED';
 }
 function trialWire(p:TrialPlan,s:Session){
  const t=p.waypointsTrial;
@@ -135,6 +136,8 @@ function view(p:TrialPlan,s:Session,env:Env){
  const currentVerifiedCount=selectedPlaces.filter(Boolean).length;
  const proxy=trial.proxyState??{proxySupport:proxyConfigurationIssue(env)??'PROXY_VERSION_UNVERIFIED'};
  const useRest=trial.matrix&&restCase(trial.matrix.id);
+ const useSignedGPS=trial.matrix&&signedGPSCase(trial.matrix.id);
+ const staleRESTPreview=useSignedGPS&&proxy.proxySupport==='REST_REQUEST_VALIDATED';
  const gpsRESTBlocker=trial.matrix&&gpsRestCase(trial.matrix.id)?unsignedGPSBlocker(trial.matrix.vehicleStatus):undefined;
  const schemaValidated=!trial.matrix||!!useRest||!!trial.matrix.action;
  const blockers=[
@@ -144,8 +147,8 @@ function view(p:TrialPlan,s:Session,env:Env){
   ...(p.expires<=now()?['PLAN_EXPIRED']:[]),
   ...(p.status!=='NOT_SENT'||trial.observation?['DUPLICATE_OR_UNCONFIRMED_COMMAND']:[]),
   ...(currentVerifiedCount!==trial.placeIds.length?['GOOGLE_PLACE_IDS_REQUIRED']:[]),
-  ...(!trial.dryRunApproval||!trial.placeEvidenceHash?['DRY_RUN_REQUIRED']:[]),
-  ...(proxy.proxySupport===(useRest?'REST_REQUEST_VALIDATED':'SUPPORTED')?[]:[proxy.proxySupport])
+  ...(!trial.dryRunApproval||!trial.placeEvidenceHash||staleRESTPreview?['DRY_RUN_REQUIRED']:[]),
+  ...(proxy.proxySupport===(useRest?'REST_REQUEST_VALIDATED':'SUPPORTED')||staleRESTPreview?[]:[proxy.proxySupport])
  ];
  const wire=trialWire(p,s),order=trial.vcpCase==='CASE_3_COORDINATE_REFID'?[...coordinateRefIds]:trial.input?.map(point=>point.value)??trial.placeIds;
  const count=order.length;
@@ -166,7 +169,7 @@ function view(p:TrialPlan,s:Session,env:Env){
   vehicleNavigationStatus:'VEHICLE_NAVIGATION_NOT_CONFIRMED',
   failureStage:trial.diagnostics?.failureStage??(p.error?(p.attempted?'TESLA_COMMAND':'VEHICLE_PREFLIGHT'):undefined),
   vehicleConfirmation:trial.observation?'USER_REPORTED':'VEHICLE_NOT_CONFIRMED',observation:trial.observation,
-  transport:useRest?'FLEET_REST':trial.matrix?.id==='T-06D'?signedGpsTransport:signedWaypointsTransport,...proxy,vehicleSupport:'NOT_VERIFIED'};
+  transport:useRest?'FLEET_REST':useSignedGPS?signedGpsTransport:signedWaypointsTransport,...proxy,vehicleSupport:'NOT_VERIFIED'};
 }
 function unsignedGPSBlocker(status:NonNullable<WaypointsTrial['matrix']>['vehicleStatus']){
  const required=status?.vehicleCommandProtocolRequired;
@@ -297,7 +300,7 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   let action:NonNullable<WaypointsTrial['matrix']>['action'];
   if(useRest)proxyState={proxySupport:'REST_REQUEST_VALIDATED'};
   else if(input.testCase){
-   const config={...liveTeslaConfiguration(c.env),matrixCapability:true,gpsMatrixCapability:input.testCase==='T-06D',extendedCapability:true};
+   const config={...liveTeslaConfiguration(c.env),matrixCapability:true,gpsMatrixCapability:signedGPSCase(input.testCase),extendedCapability:true};
    proxyState=await waypointsProxyState(c.env,config,async proxy=>{
     try{action=await previewMatrixWaypoints(proxy,wire.body);}
     catch{throw new Failure('PROXY_PREVIEW_FAILED',503);}
@@ -330,13 +333,15 @@ export function mountWaypoints(tesla:Hono<Bindings>,lease:(c:C)=>Lease,selected:
   if(!t.placeEvidenceHash||t.placeEvidenceHash!==await (t.input?hash(JSON.stringify(wire)):placeEvidenceHash(matches)))throw new Failure('DRY_RUN_REQUIRED',409);
   if(t.dryRunApproval!==input.approval)throw new Failure('WAYPOINTS_TRIAL_APPROVAL_REQUIRED',403);
   const useRest=t.matrix&&restCase(t.matrix.id);
+  const useSignedGPS=!!t.matrix&&signedGPSCase(t.matrix.id);
   const usesUnsignedGPS=!!t.matrix&&gpsRestCase(t.matrix.id);
   const gpsRESTBlocker=usesUnsignedGPS?unsignedGPSBlocker(t.matrix?.vehicleStatus):undefined;
   if(gpsRESTBlocker)throw new Failure(gpsRESTBlocker,403);
+  if(useSignedGPS&&t.proxyState?.proxySupport==='REST_REQUEST_VALIDATED')throw new Failure('DRY_RUN_REQUIRED',409);
   if(t.proxyState?.proxySupport!==(useRest?'REST_REQUEST_VALIDATED':'SUPPORTED'))throw new Failure(t.proxyState?.proxySupport??'DRY_RUN_REQUIRED');
   const runs=t.matrix?new MatrixRuns(c.env,l.key):undefined;
   const proxy=useRest?undefined:await probeWaypointsProxy(c.env,t.matrix?
-   {...liveTeslaConfiguration(c.env),matrixCapability:true,gpsMatrixCapability:t.matrix.id==='T-06D',extendedCapability:true}:proxyFor(c.env,t));
+   {...liveTeslaConfiguration(c.env),matrixCapability:true,gpsMatrixCapability:useSignedGPS,extendedCapability:true}:proxyFor(c.env,t));
   if(proxy)t.proxyState={proxySupport:proxy.proxySupport,proxyBuild:proxy.proxyBuild,...(t.matrix?{proxySdkCommit:proxy.proxySdkCommit}:{})};
   const client=new TeslaClient(c.env,l),path='/api/1/vehicles/'+encodeURIComponent(s.vehicles[vehicle]);
   const diagnostics:NonNullable<WaypointsTrial['diagnostics']>={httpStatus:null,result:null,reason:null,elapsedMs:null};

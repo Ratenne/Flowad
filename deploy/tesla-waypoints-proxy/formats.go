@@ -30,7 +30,7 @@ func validateMatrixRequest(input waypointRequest) error {
 	if input.Format != "" || len(input.Waypoints) > 4096 {
 		return invalid
 	}
-	if input.TestCase == "T-06D" {
+	if input.isSignedGPS() {
 		if input.Waypoints != "" || input.TripPlan != nil || input.Latitude == nil || input.Longitude == nil ||
 			input.Order == nil || *input.Order != 0 || !validGPSCoordinates(*input.Latitude, *input.Longitude) {
 			return errors.New("invalid GPS matrix action")

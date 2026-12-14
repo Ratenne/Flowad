@@ -45,7 +45,7 @@ type decodedNavigationResponse struct {
 
 // The command preview and the signed send use the same Action encoding.
 func marshalMatrixAction(request waypointRequest) ([]byte, error) {
-	if request.TestCase == "T-06D" {
+	if request.isSignedGPS() {
 		if err := validateMatrixRequest(request); err != nil {
 			return nil, err
 		}

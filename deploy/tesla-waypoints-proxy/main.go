@@ -67,6 +67,11 @@ type waypointRequest struct {
 	Longitude *float64         `json:"lon,omitempty"`
 	Order     *int             `json:"order,omitempty"`
 }
+
+func (w waypointRequest) isSignedGPS() bool {
+	return w.TestCase == "T-06D" || w.TestCase == "T-06E"
+}
+
 type sender func(context.Context, string, string, waypointRequest) result
 type service struct {
 	fingerprint string
@@ -249,7 +254,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wire, err := parseWaypointRequest(body, s.config.ExpectedProxyBuild != s.config.ExpectedPythonBuild || s.config.ExpectedPythonBuild == "", vcpTrial)
-	if err != nil || wire.TestCase != "" && !matrix || signedGPS != (wire.TestCase == "T-06D") ||
+	if err != nil || wire.TestCase != "" && !matrix || signedGPS != wire.isSignedGPS() ||
 		!strings.HasPrefix(bearer, "Bearer ") || len(bearer) <= 7 || len(bearer) > 8192 {
 		s.write(w, 400, result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"})
 		return

@@ -146,8 +146,8 @@ function render(){
  $('verifiedPlaceSection').hidden=!!vcpCase||direct;
  $('matrixHint').hidden=$('matrixDefaults').hidden=!testCase;
  $('matrixHint').textContent=testCase?'검증한 장소 '+matrixCounts[testCase]+'개를 방문 순서대로 선택하세요. '+
-  (testCase==='T-06C'||testCase==='T-06E'?'VCP가 필요하지 않다고 확인된 차량에서만 REST 전송을 허용합니다.':
-   testCase==='T-06D'?'동일 목적지의 좌표를 VCP로 서명해 보냅니다.':
+  (testCase==='T-06C'?'VCP가 필요하지 않다고 확인된 차량에서만 REST 전송을 허용합니다.':
+   testCase==='T-06D'||testCase==='T-06E'?'목적지 한 곳의 좌표를 VCP로 서명해 보냅니다.':
    testCase.startsWith('T-05')?'앞의 두 장소는 경유지, 마지막 장소는 목적지입니다. 링크에는 출발지를 지정하지 않습니다.':
    '마지막 장소를 최종 목적지로 전달하며 차량 화면에서 실제 결과를 확인합니다.'):'';
  for(const button of $('matrixDefaults').querySelectorAll('button'))button.disabled=busy||locked;

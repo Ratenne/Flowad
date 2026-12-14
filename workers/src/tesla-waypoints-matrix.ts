@@ -8,13 +8,14 @@ export const matrixCounts:Record<MatrixCase,number>={
  'T-01':1,'T-02A':2,'T-02B':2,'T-02C':3,'T-02D':3,'T-03A':2,'T-03B':1,
  'T-04A':2,'T-04B':2,'T-04C':2,'T-04D':2,'T-05B':3,'T-05C':3,'T-05D':3,'T-06C':1,'T-06D':1,'T-06E':1
 };
-export const gpsRestCase=(id:MatrixCase)=>id==='T-06C'||id==='T-06E';
+export const gpsRestCase=(id:MatrixCase)=>id==='T-06C';
+export const signedGPSCase=(id:MatrixCase):id is 'T-06D'|'T-06E'=>id==='T-06D'||id==='T-06E';
 export const restCase=(id:MatrixCase)=>gpsRestCase(id)||id.startsWith('T-05');
 export function matrixWire(id:MatrixCase,places:(TrialPlaceEvidence&{name?:string})[],timestampMs:number){
  if(places.length!==matrixCounts[id])throw new Failure('INVALID_REQUEST');
- if(gpsRestCase(id)||id==='T-06D'){
+ if(gpsRestCase(id)||signedGPSCase(id)){
   const {latitude:lat,longitude:lon}=places[0].location;
-  return {command:'navigation_gps_request',body:{lat,lon,order:0,...(id==='T-06D'?{test_case:id}:{})}} as const;
+  return {command:'navigation_gps_request',body:{lat,lon,order:0,...(signedGPSCase(id)?{test_case:id}:{})}} as const;
  }
  const coordinates=places.map(({location:{latitude,longitude}})=>[latitude,longitude].map(value=>
   value.toFixed(9).replace(/\.?0+$/u,'')).join(','));

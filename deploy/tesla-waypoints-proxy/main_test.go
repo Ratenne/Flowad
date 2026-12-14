@@ -234,3 +234,91 @@ func TestSignedFleetConnectorSendsActionOnce(t *testing.T) {
 		t.Fatal(res)
 	}
 }
+
+func TestMatrixPreviewAndPinnedSchema(t *testing.T) {
+	s := testSigner()
+	s.config.Environment = "LIVE"
+	s.send = func(context.Context, string, string, waypointRequest) result {
+		t.Fatal("preview reached the vehicle sender")
+		return result{}
+	}
+	const path = "/preview/waypoints-matrix"
+	const order = "refId:TestGooglePlaceB,refId:TestGooglePlaceA,refId:TestGooglePlaceC"
+	bodies := []string{
+		`{"waypoints":"` + order + `","test_case":"T-02C"}`,
+		`{"waypoints":"` + order + `","test_case":"T-02D","trip_plan_options":{"destination_start_soe":80,"destination_arrival_soe":50}}`,
+	}
+	for i, body := range bodies {
+		nonce := strings.Repeat(string(rune('b'+i)), 43)
+		r := testRequest(s, http.MethodPost, path, body, nonce, s.instance)
+		r.Header.Del("Authorization")
+		proof := strings.Join([]string{"v1", r.Method, path, r.Header.Get("X-Flowad-Time"), nonce, s.instance, digest([]byte(body)), digest(nil)}, "\n")
+		r.Header.Set("X-Flowad-Signature", base64.RawURLEncoding.EncodeToString(s.mac(proof)))
+		w := serve(s, r)
+		var preview struct {
+			Hex   string `json:"actionHex"`
+			Bytes int    `json:"actionBytes"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &preview) != nil {
+			t.Fatalf("preview status %d", w.Code)
+		}
+		payload, err := hex.DecodeString(preview.Hex)
+		var action carserver.Action
+		if err != nil || len(payload) != preview.Bytes || proto.Unmarshal(payload, &action) != nil ||
+			!bytes.Contains(payload, []byte{0xd2, 0x05}) {
+			t.Fatal("missing field 90 in serialized Action")
+		}
+		request := action.GetVehicleAction().GetNavigationWaypointsRequest()
+		options := request.GetTripPlanOptions()
+		if request.GetWaypoints() != order || (options != nil) != (i == 1) {
+			t.Fatal("incorrect order or option presence")
+		}
+		if i == 1 && (options.GetDestinationStartSoe() != 80 || options.GetDestinationArrivalSoe() != 50) {
+			t.Fatal("changed options")
+		}
+	}
+	if w := serve(s, httptest.NewRequest(http.MethodPost, path, strings.NewReader(bodies[0]))); w.Code != http.StatusForbidden {
+		t.Fatal("unauthenticated preview was allowed")
+	}
+	if w := serve(s, testRequest(s, http.MethodGet, "/capabilities/waypoints-matrix", "", strings.Repeat("k", 43), "")); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), "waypoints-matrix-v1") {
+		t.Fatal("matrix capability not advertised")
+	}
+}
+
+func TestMatrixValidatesCoordinateGrammar(t *testing.T) {
+	inputs := map[string]string{
+		"T-03A": "refId:37.5,127.1,refId:38.2,128.2", "T-03B": "refId:37.5,127.1",
+		"T-04A": "37.5,127.1;38.2,128.2", "T-04B": "37.5,127.1,38.2,128.2",
+		"T-04C": "37.5,127.1|38.2,128.2", "T-04D": "lat:37.5,lon:127.1;lat:38.2,lon:128.2",
+	}
+	for id, payload := range inputs {
+		request := waypointRequest{TestCase: id, Waypoints: payload}
+		if validateMatrixRequest(request) != nil {
+			t.Fatalf("rejected valid %s", id)
+		}
+		request.Waypoints = strings.Replace(payload, "37.5", "91", 1)
+		if validateMatrixRequest(request) == nil {
+			t.Fatalf("accepted invalid latitude on %s", id)
+		}
+	}
+}
+
+func TestMatrixClassifiesActionStatusPresence(t *testing.T) {
+	for _, test := range []struct {
+		data   []byte
+		status string
+		ok     bool
+	}{
+		{[]byte{0x0a, 0}, "DECODED", true},
+		{[]byte{0x0a, 2, 0x08, 1}, "DECODED", false},
+		{[]byte{}, "MISSING_ACTION_STATUS", false},
+		{[]byte{0xff}, "FAILED", false},
+	} {
+		decoded := &decodedNavigationResponse{}
+		err := decodeMatrixAction(test.data, decoded)
+		if decoded.DecodeStatus != test.status || (err == nil) != test.ok || decoded.ResponseAuth != "UNVERIFIED_PLAINTEXT" {
+			t.Fatalf("unexpected classification %+v", decoded)
+		}
+	}
+}

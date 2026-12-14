@@ -29,13 +29,39 @@
   </section>
   <div id="trial" hidden>
     <section id="vcpCases" hidden>
-      <h2>VCP 90 비교 시험</h2>
+      <h2>내비게이션 비교 시험</h2>
       <label>시험 케이스<select id="vcpCase">
         <option value="">일반 경유지 시험</option>
         <option value="CASE_1_LANDMARK_SINGLE">1. 서울역 Place ID 1개</option>
         <option value="CASE_2_WITH_TRIP_PLAN">2. 서울역 → 인천국제공항 · 출발 80%, 도착 50%</option>
         <option value="CASE_3_COORDINATE_REFID">3. 서울역 → 인천국제공항 · 좌표 refId</option>
+        <optgroup label="Place ID · 서명 프록시">
+          <option value="T-01">T-01 · Place ID 1개</option>
+          <option value="T-02A">T-02A · 2개, 옵션 생략</option>
+          <option value="T-02B">T-02B · 2개, 옵션 80 / 50 (실험값)</option>
+          <option value="T-02C">T-02C · 3개, 옵션 생략</option>
+          <option value="T-02D">T-02D · 3개, 옵션 80 / 50 (실험값)</option>
+        </optgroup>
+        <optgroup label="좌표 문자열 · 서명 프록시 · 실험">
+          <option value="T-03A">T-03A · 좌표 refId 2개</option>
+          <option value="T-03B">T-03B · 좌표 refId 1개</option>
+          <option value="T-04A">T-04A · 세미콜론으로 구분</option>
+          <option value="T-04B">T-04B · 쉼표로 구분</option>
+          <option value="T-04C">T-04C · 세로줄로 구분</option>
+          <option value="T-04D">T-04D · lat/lon 키 사용</option>
+        </optgroup>
+        <optgroup label="Google Maps 경로 공유 · Fleet REST · 실험">
+          <option value="T-05B">T-05B · 장소명</option>
+          <option value="T-05C">T-05C · 좌표</option>
+          <option value="T-05D">T-05D · 장소명과 Place ID</option>
+        </optgroup>
       </select></label>
+      <p id="matrixHint" hidden></p>
+      <div id="matrixDefaults" hidden>
+        <button type="button" data-place-query="서울역">서울역 검색</button>
+        <button type="button" data-place-query="인천국제공항">인천국제공항 검색</button>
+        <button type="button" data-place-query="광명역">광명역 검색</button>
+      </div>
       <div id="vcpPlaceFields" hidden>
         <label>서울역 Place ID <input id="vcpStation" maxlength="512" value="ChIJ4924d66ifDUR3iJ8r08f0E8"></label>
         <label id="vcpAirportLabel">인천국제공항 Place ID <input id="vcpAirport" maxlength="512" value="ChIJ_x5G5sGaezUR5b5r8c8X0E8"></label>
@@ -60,7 +86,7 @@
     </section>
     <section id="verifiedPlaceSection">
       <h2>방문 장소</h2>
-      <p>차량으로 접근할 수 있는 공개 장소를 2개 이상 선택하고 Google Maps에서 실제 진입로를 확인하세요.</p>
+      <p>Google Maps에서 공개 장소와 실제 진입로를 확인하세요.</p>
       <div id="courseSuggestions" hidden><p>추천 코스의 공개 장소를 검색해 추가할 수 있습니다. 전송할 장소와 방문 순서를 확인하세요.</p><div id="courseSearchButtons"></div></div>
       <form id="verify">
         <label>Google Place ID <input id="placeId" maxlength="512" required></label>
@@ -105,6 +131,9 @@
         <div class="fields">
           <label>차량에서 확인한 장소 개수 <input name="observedCount" type="number" min="0" max="50"></label>
           <label>차량에서 확인한 방문 순서 <input name="observedOrder" maxlength="2000" placeholder="예: 장소 A → 장소 B"></label>
+          <label id="matrixOrder" hidden>요청 순서와 일치 <select name="orderMatches">
+            <option value="">미확인</option><option value="yes">일치</option><option value="no">불일치</option>
+          </select></label>
           <label>길 안내 시작 버튼 조작 횟수 <input name="startActions" type="number" min="0" max="200" value="0" required></label>
           <label>경유지 추가 버튼 조작 횟수 <input name="addActions" type="number" min="0" max="200" value="0" required></label>
           <label>전체 조작 횟수 <input name="totalActions" type="number" min="0" max="200" value="0" required></label>
@@ -114,6 +143,7 @@
         <button id="report">실차 결과 기록</button>
       </form>
       <button id="copy" type="button">테스트 결과 JSON 복사</button>
+      <button id="download" type="button" hidden>테스트 결과 JSON 다운로드</button>
       <label id="outputLabel" hidden>결과 JSON <textarea id="output" readonly rows="8"></textarea></label>
       <label id="reviewLabel" hidden><input id="review" type="checkbox"> 차량 화면에서 전송 결과를 확인했습니다.</label>
     </section>

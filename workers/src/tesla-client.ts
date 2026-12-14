@@ -98,6 +98,16 @@ export class TeslaClient {
     if(!/^\/api\/1\/vehicles\/[^/]+\/command\/navigation_gps_request$/.test(path))throw new Failure('UNSUPPORTED_COMMAND');
     return this.sendNavigation(path,body,observe);
   }
+  async shareTrialNavigation(vehiclePath:string,body:unknown,observe:(data:CommandDiagnostics)=>void,beforeSend:()=>Promise<void>){
+    if(this.config.environment!=='LIVE'||!this.config.allowRealVehicleCommands||
+       !/^\/api\/1\/vehicles\/[A-Za-z0-9_-]+$/.test(vehiclePath))throw new Failure('INVALID_DESTINATION');
+    this.checkVehiclePath(vehiclePath);
+    const token=await this.access();
+    if(!this.lease.data.commands)throw new Failure('COMMAND_PERMISSION_REQUIRED');
+    await beforeSend();
+    return this.request(this.config.fleetApiOrigin+vehiclePath+'/command/navigation_request',
+      {method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)},true,observe);
+  }
   async waypointsCommand(path:string,body:unknown,proxy:Awaited<ReturnType<typeof probeWaypointsProxy>>,
     diagnostics:WaypointsCommandDiagnostics,beforeSend?:()=>Promise<void>){
     this.checkVehiclePath(path);

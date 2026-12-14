@@ -61,6 +61,7 @@ type waypointRequest struct {
 	Waypoints string           `json:"waypoints"`
 	Format    string           `json:"format,omitempty"`
 	TripPlan  *tripPlanOptions `json:"trip_plan_options,omitempty"`
+	TestCase  string           `json:"test_case,omitempty"`
 }
 type sender func(context.Context, string, string, waypointRequest) result
 type service struct {
@@ -147,11 +148,14 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send, path = s.python[version], "/"+suffix
 	}
 	vcpTrial := s.config.ExpectedProxyBuild == "" || s.config.ExpectedProxyBuild != s.config.ExpectedReferenceBuild
+	matrix := vcpTrial && pythonSDK == "" && (s.config.ExpectedPythonBuild == "" || s.config.ExpectedProxyBuild != s.config.ExpectedPythonBuild)
+	preview := matrix && r.Method == http.MethodPost && path == "/preview/waypoints-matrix"
 	capability := r.Method == http.MethodGet && (path == "/capabilities" || path == "/capabilities/extended" ||
 		vcpTrial && path == "/capabilities/vcp-trial" ||
+		matrix && path == "/capabilities/waypoints-matrix" ||
 		s.config.SimulatorEnabled && (path == "/capabilities/sdk-version" || path == "/capabilities/environment"))
 	parts := commandPath.FindStringSubmatch(path)
-	if !capability && (r.Method != http.MethodPost || parts == nil) {
+	if !capability && !preview && (r.Method != http.MethodPost || parts == nil) {
 		s.write(w, 404, result{Error: "PROXY_COMMAND_UNSUPPORTED"})
 		return
 	}
@@ -190,7 +194,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		proof := []string{"capability-v1", nonce, s.instance, proxyBuild, commit, command, s.keyStatus}
 		reply := map[string]string{"protocol": "flowad-waypoints-v1", "instance": s.instance, "build": proxyBuild, "sdkCommit": commit, "command": command, "keyStatus": s.keyStatus}
-		if s.config.Environment == "SIMULATOR" || path == "/capabilities/extended" || path == "/capabilities/vcp-trial" || pythonSDK != "" {
+		if s.config.Environment == "SIMULATOR" || path == "/capabilities/extended" || path == "/capabilities/vcp-trial" || path == "/capabilities/waypoints-matrix" || pythonSDK != "" {
 			proof[0] = "capability-v2"
 			proof = append(proof, environment, s.fingerprint)
 			if s.fingerprint != "" {
@@ -198,8 +202,27 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			reply["environment"] = environment
 		}
+		if path == "/capabilities/waypoints-matrix" {
+			proof[0] = "capability-v3"
+			proof = append(proof, "waypoints-matrix-v1")
+			reply["matrix"] = "waypoints-matrix-v1"
+		}
 		reply["signature"] = base64.RawURLEncoding.EncodeToString(s.mac(strings.Join(proof, "\n")))
 		s.write(w, 200, reply)
+		return
+	}
+	if preview {
+		wire, err := parseWaypointRequest(body, true, true)
+		if err != nil || wire.TestCase == "" || r.Header.Get("Authorization") != "" {
+			s.write(w, 400, result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"})
+			return
+		}
+		action, err := marshalMatrixAction(wire)
+		if err != nil {
+			s.write(w, 400, result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"})
+			return
+		}
+		s.write(w, 200, map[string]any{"actionHex": fmt.Sprintf("%x", action), "actionBytes": len(action)})
 		return
 	}
 	if send == nil {
@@ -213,7 +236,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wire, err := parseWaypointRequest(body, s.config.ExpectedProxyBuild != s.config.ExpectedPythonBuild || s.config.ExpectedPythonBuild == "", vcpTrial)
-	if err != nil || !strings.HasPrefix(bearer, "Bearer ") || len(bearer) <= 7 || len(bearer) > 8192 {
+	if err != nil || wire.TestCase != "" && !matrix || !strings.HasPrefix(bearer, "Bearer ") || len(bearer) <= 7 || len(bearer) > 8192 {
 		s.write(w, 400, result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"})
 		return
 	}
@@ -242,6 +265,12 @@ func parseWaypointRequest(body []byte, direct, vcpTrial bool) (waypointRequest, 
 	d.DisallowUnknownFields()
 	if d.Decode(&input) != nil || d.Decode(&struct{}{}) != io.EOF {
 		return waypointRequest{}, errors.New("invalid JSON")
+	}
+	if input.TestCase != "" {
+		if !vcpTrial {
+			return waypointRequest{}, errors.New("matrix case is trial-only")
+		}
+		return input, validateMatrixRequest(input)
 	}
 	if opts := input.TripPlan; opts != nil && (!vcpTrial || input.Format != "" ||
 		opts.StartSOE < 1 || opts.StartSOE > 100 || opts.ArrivalSOE < 1 || opts.ArrivalSOE > 100) {

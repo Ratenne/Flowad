@@ -13,6 +13,7 @@ import (
 	"github.com/teslamotors/vehicle-command/pkg/connector"
 	"github.com/teslamotors/vehicle-command/pkg/connector/inet"
 	"github.com/teslamotors/vehicle-command/pkg/protocol"
+	carserver "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/carserver"
 	universal "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/universalmessage"
 	"github.com/teslamotors/vehicle-command/pkg/vehicle"
 	"google.golang.org/protobuf/proto"
@@ -21,13 +22,64 @@ import (
 // The SDK performs the handshake, command encoding and VCP signing. This
 // connector fixes the Fleet API origin and does not permit a second action.
 type vcpDiagnostics struct {
-	SessionRequests int    `json:"sessionRequests"`
-	SignedActions   int    `json:"signedActions"`
-	AuthMethod      string `json:"authMethod,omitempty"`
-	RequestFlags    uint32 `json:"requestFlags,omitempty"`
-	CommandBytes    int    `json:"commandBytes,omitempty"`
-	ResponseBytes   int    `json:"responseBytes"`
-	ResponseFault   int32  `json:"responseFault"`
+	SessionRequests int                        `json:"sessionRequests"`
+	SignedActions   int                        `json:"signedActions"`
+	AuthMethod      string                     `json:"authMethod,omitempty"`
+	RequestFlags    uint32                     `json:"requestFlags,omitempty"`
+	CommandBytes    int                        `json:"commandBytes,omitempty"`
+	ResponseBytes   int                        `json:"responseBytes"`
+	ResponseFault   int32                      `json:"responseFault"`
+	Decoded         *decodedNavigationResponse `json:"decoded,omitempty"`
+}
+
+type decodedNavigationResponse struct {
+	DecodeStatus   string `json:"decodeStatus"`
+	EnvelopeStatus *int32 `json:"envelopeOperationStatus,omitempty"`
+	EnvelopeFault  *int32 `json:"envelopeFault,omitempty"`
+	ActionStatus   *int32 `json:"actionStatus,omitempty"`
+	ResponseAuth   string `json:"responseAuth"`
+	encrypted      bool
+}
+
+// The command preview and the signed send use the same Action encoding.
+func marshalMatrixAction(request waypointRequest) ([]byte, error) {
+	waypoints := &carserver.NavigationWaypointsRequest{Waypoints: request.Waypoints}
+	if options := request.TripPlan; options != nil {
+		waypoints.TripPlanOptions = &carserver.NavigationWaypointsRequest_TripPlanOptions{
+			DestinationStartSoe: options.StartSOE, DestinationArrivalSoe: options.ArrivalSOE,
+		}
+	}
+	return proto.Marshal(&carserver.Action{ActionMsg: &carserver.Action_VehicleAction{
+		VehicleAction: &carserver.VehicleAction{VehicleActionMsg: &carserver.VehicleAction_NavigationWaypointsRequest{NavigationWaypointsRequest: waypoints}},
+	}})
+}
+
+func decodeMatrixAction(data []byte, decoded *decodedNavigationResponse) error {
+	if decoded.encrypted {
+		decoded.ResponseAuth = "VERIFIED"
+	} else {
+		decoded.ResponseAuth = "UNVERIFIED_PLAINTEXT"
+	}
+	response := &carserver.Response{}
+	if err := proto.Unmarshal(data, response); err != nil {
+		decoded.DecodeStatus = "FAILED"
+		return protocol.NewError("invalid CarServer response", true, false)
+	}
+	if response.ActionStatus == nil {
+		decoded.DecodeStatus = "MISSING_ACTION_STATUS"
+		return protocol.NewError("missing CarServer ActionStatus", true, false)
+	}
+	result := int32(response.ActionStatus.Result)
+	decoded.ActionStatus = &result
+	decoded.DecodeStatus = "DECODED"
+	switch response.ActionStatus.Result {
+	case carserver.OperationStatus_E_OPERATIONSTATUS_OK:
+		return nil
+	case carserver.OperationStatus_E_OPERATIONSTATUS_ERROR:
+		return protocol.NewError("CarServer rejected navigation", false, false)
+	default:
+		return protocol.NewError("unrecognized CarServer action status", true, false)
+	}
 }
 
 func (d *vcpDiagnostics) request(m *universal.RoutableMessage) {
@@ -47,6 +99,15 @@ func (d *vcpDiagnostics) response(payload []byte) {
 	if proto.Unmarshal(payload, &m) == nil {
 		d.ResponseBytes = len(payload)
 		d.ResponseFault = int32(m.GetSignedMessageStatus().GetSignedMessageFault())
+		if decoded := d.Decoded; decoded != nil {
+			decoded.encrypted = m.GetSignatureData().GetAES_GCM_ResponseData() != nil
+			if status := m.GetSignedMessageStatus(); status != nil {
+				operation, fault := int32(status.OperationStatus), int32(status.SignedMessageFault)
+				decoded.EnvelopeStatus, decoded.EnvelopeFault = &operation, &fault
+			}
+		}
+	} else if d.Decoded != nil {
+		d.Decoded.DecodeStatus = "FAILED"
 	}
 }
 
@@ -96,7 +157,7 @@ func (c *fleetConnector) Send(ctx context.Context, payload []byte) error {
 		if errors.As(err, &upstream) {
 			c.status.Store(int32(upstream.Code))
 		}
-		if errors.Is(err, protocol.ErrProtocolNotSupported) {
+		if errors.Is(err, protocol.ErrProtocolNotSupported) && (c.diagnostics == nil || c.diagnostics.Decoded == nil) {
 			c.status.Store(422)
 		}
 		if errors.Is(err, inet.ErrVehicleNotAwake) {
@@ -117,6 +178,9 @@ func (c *fleetConnector) Send(ctx context.Context, payload []byte) error {
 		Payload []byte `json:"response"`
 	}
 	if json.Unmarshal(body, &response) != nil || len(response.Payload) == 0 {
+		if !handshake && c.diagnostics != nil && c.diagnostics.Decoded != nil {
+			c.diagnostics.Decoded.DecodeStatus = "FAILED"
+		}
 		return protocol.NewError("invalid Fleet response", !handshake, false)
 	}
 	if !handshake && c.diagnostics != nil {
@@ -151,6 +215,15 @@ func newVCPSender(key protocol.ECDHPrivateKey, config configuration) sender {
 	client := &http.Client{Transport: transport, Timeout: time.Duration(config.VCPRequestTimeoutMs) * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return func(ctx context.Context, vin, bearer string, request waypointRequest) (reply result) {
 		diagnostics := &vcpDiagnostics{}
+		var action []byte
+		if request.TestCase != "" {
+			diagnostics.Decoded = &decodedNavigationResponse{DecodeStatus: "NOT_AVAILABLE", ResponseAuth: "UNKNOWN"}
+			var err error
+			action, err = marshalMatrixAction(request)
+			if err != nil {
+				return result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"}
+			}
+		}
 		defer func() { reply.VCPDiagnostics = diagnostics }()
 		conn := &fleetConnector{diagnostics: diagnostics, origin: config.FleetAPIOrigin, client: client, vin: vin, bearer: bearer, inbox: make(chan []byte, connector.BufferSize)}
 		car, err := vehicle.NewVehicle(conn, key, nil)
@@ -164,7 +237,13 @@ func newVCPSender(key protocol.ECDHPrivateKey, config configuration) sender {
 		if err != nil {
 			return normalized(err, false, int(conn.status.Load()), "VCP_SESSION")
 		}
-		if opts := request.TripPlan; opts != nil {
+		if request.TestCase != "" {
+			var payload []byte
+			payload, err = car.Send(ctx, universal.Domain_DOMAIN_INFOTAINMENT, action, connector.AuthMethodHMAC)
+			if err == nil {
+				err = decodeMatrixAction(payload, diagnostics.Decoded)
+			}
+		} else if opts := request.TripPlan; opts != nil {
 			err = car.NavigateToWaypointsWithOptions(ctx, request.Waypoints, opts.StartSOE, opts.ArrivalSOE)
 		} else {
 			err = car.NavigateToWaypoints(ctx, request.Waypoints)

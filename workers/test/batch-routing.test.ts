@@ -1,4 +1,4 @@
-import {it,expect} from 'vitest';
+import {it,expect,vi} from 'vitest';
 import {base,config,external,json} from './helpers';
 // Historical experiment contract; production recommend() now always estimates.
 import {recommendWithRouting as recommend,recommendation} from '../src/legacy-recommendations';
@@ -11,6 +11,8 @@ it.each([
  {courseWeather:{yangpyeong:{condition:'sunny',temperatureC:22,windMps:2,source:'mock',severe:true}}},
  {returnLatitude:35.1796,returnLongitude:129.0756}
 ])('keeps complete recommendation/NoSegment/exclusion/ticket contracts in batch %#',async extra=>{
+ // Compare both routing providers at the same issuance time. Signed selection tokens include the expiry second.
+ vi.spyOn(Date,'now').mockReturnValue(Date.now());
  const outputs=[];
  for(const batch of [false,true]){
   let calls=0,count=0;

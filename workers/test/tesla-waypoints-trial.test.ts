@@ -417,3 +417,121 @@ it('accepts a valid legacy Capability for Custom Place IDs with the extended fla
  expect(upstream.mock.calls.map(([url])=>String(url)).filter(url=>url.includes('/capabilities'))).toEqual([proxyOrigin+'/capabilities']);
  expect(commandCalls(upstream)).toHaveLength(0);
 });
+
+const matrixReply={signedCommandAttempted:true,teslaHttpStatus:200,response:{result:true},vcpDiagnostics:{
+ sessionRequests:1,signedActions:1,responseBytes:50,decoded:{decodeStatus:'DECODED',responseAuth:'VERIFIED',actionStatus:0}
+}};
+function matrixUpstream(command:()=>Response|Promise<Response>=()=>json(matrixReply)){
+ return external((url,init)=>{
+  if(url.endsWith('/capabilities/waypoints-matrix'))return proxyCapability(init,{environment:'LIVE',matrix:'waypoints-matrix-v1'});
+  if(url.endsWith('/preview/waypoints-matrix')){
+   expect(new Headers(init?.headers).get('Authorization')).toBeNull();
+   expect(init?.method).toBe('POST');
+   return json({actionHex:'1203d20500',actionBytes:5});
+  }
+  if(url.includes('/command/'))return command();
+  if(url.includes('/v1/places/'))return json(place(new URL(url).pathname.split('/').at(-1)!));
+  if(url.endsWith('/vehicles/TEST-VIN'))return online();
+  throw Error('unexpected upstream');
+ });
+}
+async function prepareMatrix(testCase:string,placeIds:string[],send=false){
+ const a=await session(send?{TESLA_WAYPOINTS_MATRIX_SEND_ENABLED:'true'}:{});
+ for(const placeId of placeIds)await a.trial('verify',{placeId});
+ const p=await a.trial('dry-run',{testCase,placeIds}) as {planId:string;dryRun:{approval:string;body:{value:Record<string,string>}}};
+ const approve={planId:p.planId,approval:p.dryRun.approval,parked:true,acceptRouteReplacement:true};
+ return {...a,p,approve};
+}
+it.each([
+ ['T-01',1,'refId:mock_place_id_aaa',false],
+ ['T-02A',2,'refId:mock_place_id_aaa,refId:mock_place_id_bbb',false],
+ ['T-02B',2,'refId:mock_place_id_aaa,refId:mock_place_id_bbb',true],
+ ['T-02C',3,'refId:mock_place_id_aaa,refId:mock_place_id_bbb,refId:mock_place_id_ccc',false],
+ ['T-02D',3,'refId:mock_place_id_aaa,refId:mock_place_id_bbb,refId:mock_place_id_ccc',true],
+ ['T-03A',2,'refId:37.5,127.1,refId:37.5,127.1',false],
+ ['T-03B',1,'refId:37.5,127.1',false],
+ ['T-04A',2,'37.5,127.1;37.5,127.1',false],
+ ['T-04B',2,'37.5,127.1,37.5,127.1',false],
+ ['T-04C',2,'37.5,127.1|37.5,127.1',false],
+ ['T-04D',2,'lat:37.5,lon:127.1;lat:37.5,lon:127.1',false],
+] as const)('authenticates and previews %s with no vehicle request',async(testCase,count,waypoints,options)=>{
+ const fn=matrixUpstream();
+ const a=await prepareMatrix(testCase,ids.slice(0,count));
+ const body={test_case:testCase,waypoints,...(options?{trip_plan_options:{destination_start_soe:80,destination_arrival_soe:50}}:{})};
+ expect(a.p).toMatchObject({testCase,mode:'WAYPOINTS_MATRIX',canSend:false,finalStatus:'DRY_RUN_PASSED',attemptedCommands:0,dryRun:{body,unsignedAction:{actionBytes:5}}});
+ const previews=fn.mock.calls.filter(([url])=>String(url).endsWith('/preview/waypoints-matrix'));
+ expect(previews).toHaveLength(1);
+ expect(JSON.parse(String(previews[0][1]?.body))).toEqual(body);
+ expect(await a.trial('send',a.approve)).toMatchObject({error:'WAYPOINTS_MATRIX_SEND_DISABLED'});
+ expect(commandCalls(fn)).toHaveLength(0);
+});
+it.each(['T-05B','T-05C','T-05D'])('generates the %s Directions URL in route order',async testCase=>{
+ const fn=matrixUpstream();
+ const a=await prepareMatrix(testCase,ids,true);
+ const text=a.p.dryRun.body.value['android.intent.extra.TEXT'];
+ const url=new URL(text);
+ expect(url.origin+url.pathname).toBe('https://www.google.com/maps/dir/');
+ expect(url.searchParams.get('api')).toBe('1');
+ expect(url.searchParams.get('waypoints')).toBe(testCase==='T-05C'?'37.5,127.1|37.5,127.1':'공개 장소 a|공개 장소 b');
+ expect(url.searchParams.get('destination')).toBe(testCase==='T-05C'?'37.5,127.1':'공개 장소 c');
+ expect(url.searchParams.get('waypoint_place_ids')).toBe(testCase==='T-05D'?ids.slice(0,2).join('|'):null);
+ expect(url.searchParams.get('destination_place_id')).toBe(testCase==='T-05D'?ids[2]:null);
+ expect(text).toMatch(/%7C/);
+ expect(commandCalls(fn)).toHaveLength(0);
+ expect(await a.trial('send',a.approve)).toMatchObject({apiStatus:'ACCEPTED',commandDispatch:'WORKER_TO_FLEET',finalStatus:'COMMAND_ACCEPTED_UI_UNVERIFIED'});
+ expect(commandCalls(fn)).toEqual([[expect.stringMatching(/^https:\/\/fleet-api\.prd\.na\.vn\.cloud\.tesla\.com\/.*\/navigation_request$/),
+  expect.objectContaining({method:'POST',body:JSON.stringify(a.p.dryRun.body)})]]);
+});
+
+it('requires an approval, serializes attempts across sessions and saves the result without credentials',async()=>{
+ let resolveCommand!: (response:Response)=>void;
+ let reached!:()=>void;
+ const reachedCommand=new Promise<void>(resolve=>{reached=resolve;});
+ const pendingCommand=new Promise<Response>(resolve=>{resolveCommand=resolve;});
+ const fn=matrixUpstream(()=>{reached();return pendingCommand;});
+ const first=await prepareMatrix('T-02C',ids,true);
+ const second=await prepareMatrix('T-02D',ids,true);
+ expect(await first.trial('report',{planId:first.p.planId,observation:{scenario:'OTHER',behaviors:['NO_CHANGE'],observedCount:0,
+  observedOrder:'',startActions:0,addActions:0,totalActions:0,softwareVersion:'',memo:''}})).toMatchObject({error:'INVALID_REQUEST'});
+ expect(await first.trial('send',{...first.approve,parked:false})).toMatchObject({error:'INVALID_REQUEST'});
+ expect(await first.trial('send',{...first.approve,approval:'mismatch'})).toMatchObject({error:'WAYPOINTS_TRIAL_APPROVAL_REQUIRED'});
+ const sending=first.trial('send',first.approve);
+ await reachedCommand;
+ try{
+  expect(await second.trial('send',second.approve)).toMatchObject({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND',attemptedCommands:0});
+ }finally{resolveCommand(json(matrixReply));}
+ expect(await sending).toMatchObject({attemptedCommands:1,acceptedCommands:1,finalStatus:'COMMAND_ACCEPTED_UI_UNVERIFIED'});
+ expect(await first.trial('send',first.approve)).toMatchObject({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND'});
+ expect(commandCalls(fn)).toHaveLength(1);
+ const reported=await first.trial('report',{planId:first.p.planId,observation:{scenario:'OTHER',behaviors:['FULL_NATIVE_ROUTE'],
+  observedCount:3,observedOrder:'A, B, C',orderMatches:true,startActions:1,addActions:0,totalActions:1,softwareVersion:'fixture',memo:''}});
+ expect(reported).toMatchObject({finalStatus:'MULTI_WAYPOINTS_SUCCESS'});
+ await first.trial('reset',{planId:first.p.planId,reviewed:true});
+ const exported=await first.trial('result',{planId:first.p.planId});
+ expect(exported).toMatchObject({testRunId:first.p.planId,testCase:'T-02C',requestedOrder:ids,finalStatus:'MULTI_WAYPOINTS_SUCCESS'});
+ expect(JSON.stringify(exported)).not.toMatch(/test-access|test-refresh|TEST-VIN|approval|accessCode/);
+ expect(await second.trial('result',{planId:first.p.planId})).toMatchObject({error:'PLAN_EXPIRED'});
+ const row=await first.env.DB.prepare('SELECT attempted,ciphertext,vehicle_key FROM tesla_waypoints_runs WHERE id=?')
+  .bind(first.p.planId).first<{attempted:number;ciphertext:string;vehicle_key:string}>();
+ expect(row?.attempted).toBe(1);
+ expect(row?.ciphertext).not.toContain(ids[0]);
+ expect(row?.vehicle_key).not.toContain('TEST-VIN');
+});
+
+it('keeps a sent command with missing ActionStatus unknown and does not retry',async()=>{
+ const fn=matrixUpstream(()=>json({...matrixReply,vcpDiagnostics:{...matrixReply.vcpDiagnostics,decoded:{
+  decodeStatus:'MISSING_ACTION_STATUS',responseAuth:'VERIFIED'}}}));
+ const a=await prepareMatrix('T-01',ids.slice(0,1),true);
+ expect(await a.trial('send',a.approve)).toMatchObject({attemptedCommands:1,acceptedCommands:0,apiStatus:'RESULT_UNKNOWN',pending:true});
+ expect(await a.trial('send',a.approve)).toMatchObject({error:'DUPLICATE_OR_UNCONFIRMED_COMMAND'});
+ expect(commandCalls(fn)).toHaveLength(1);
+});
+
+it('requires the additive matrix capability and rejects matrix cases on the operational route',async()=>{
+ const fn=external((_url,init)=>proxyCapability(init,{environment:'LIVE'}));
+ const a=await session({TESLA_WAYPOINTS_MATRIX_SEND_ENABLED:'true'},{trialPlaces:ids.map(id=>({id,location:coord,expires:now()+300}))});
+ const input={testCase:'T-02D',placeIds:ids};
+ expect(await (await a.post('navigation/waypoints/dry-run',input)).json()).toMatchObject({error:'INVALID_REQUEST'});
+ expect(await a.trial('dry-run',input)).toMatchObject({schemaValidated:false,finalStatus:'DRY_RUN_FAILED',canSend:false,blockers:['PROXY_COMMAND_UNSUPPORTED']});
+ expect(commandCalls(fn)).toHaveLength(0);
+});

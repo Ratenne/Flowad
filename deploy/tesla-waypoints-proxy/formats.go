@@ -12,6 +12,49 @@ import (
 var decimal = regexp.MustCompile(`^[+-]?(?:[0-9]{1,3}(?:\.[0-9]+)?|\.[0-9]+)$`)
 var separator = regexp.MustCompile(` *[,;|:] *`)
 
+const matrixNumber = `([+-]?[0-9]{1,3}(?:\.[0-9]+)?)`
+const matrixCoordinate = matrixNumber + "," + matrixNumber
+const namedMatrixCoordinate = "lat:" + matrixNumber + ",lon:" + matrixNumber
+
+var matrixCoordinatePatterns = map[string]*regexp.Regexp{
+	"T-03A": regexp.MustCompile("^refId:" + matrixCoordinate + ",refId:" + matrixCoordinate + "$"),
+	"T-03B": regexp.MustCompile("^refId:" + matrixCoordinate + "$"),
+	"T-04A": regexp.MustCompile("^" + matrixCoordinate + ";" + matrixCoordinate + "$"),
+	"T-04B": regexp.MustCompile("^" + matrixCoordinate + "," + matrixCoordinate + "$"),
+	"T-04C": regexp.MustCompile("^" + matrixCoordinate + "[|]" + matrixCoordinate + "$"),
+	"T-04D": regexp.MustCompile("^" + namedMatrixCoordinate + ";" + namedMatrixCoordinate + "$"),
+}
+
+func validateMatrixRequest(input waypointRequest) error {
+	invalid := errors.New("invalid matrix WAYPOINTS")
+	if input.Format != "" || len(input.Waypoints) > 4096 {
+		return invalid
+	}
+	if pattern := matrixCoordinatePatterns[input.TestCase]; pattern != nil {
+		parts := pattern.FindStringSubmatch(input.Waypoints)
+		if parts == nil || input.TripPlan != nil {
+			return invalid
+		}
+		_, err := validateDirectWaypoints(strings.Join(parts[1:], ","), "RAW_COORDINATES")
+		return err
+	}
+	count := map[string]int{"T-01": 1, "T-02A": 2, "T-02B": 2, "T-02C": 3, "T-02D": 3}[input.TestCase]
+	options := input.TestCase == "T-02B" || input.TestCase == "T-02D"
+	ids := strings.Split(input.Waypoints, ",")
+	if len(ids) != count || options != (input.TripPlan != nil) {
+		return invalid
+	}
+	if options && (input.TripPlan.StartSOE != 80 || input.TripPlan.ArrivalSOE != 50) {
+		return invalid
+	}
+	for _, id := range ids {
+		if !placeID.MatchString(id) {
+			return invalid
+		}
+	}
+	return nil
+}
+
 func validateCoordinateRefIDs(wire string) error {
 	tokens := strings.SplitN(wire, ",", 5)
 	if len(tokens) != 4 || !strings.HasPrefix(tokens[0], "refId:") || !strings.HasPrefix(tokens[2], "refId:") {

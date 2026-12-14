@@ -22,6 +22,11 @@ import (
 )
 
 func TestSimulatorUsesRealSDKAndRejectsReplayedOrAlteredCommands(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { testSimulatorSDK(t, "") })
+	t.Run("matrix", func(t *testing.T) { testSimulatorSDK(t, "T-02B") })
+}
+
+func testSimulatorSDK(t *testing.T, testCase string) {
 	signerKey, err := ecdh.P256().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -56,12 +61,18 @@ func TestSimulatorUsesRealSDKAndRejectsReplayedOrAlteredCommands(t *testing.T) {
 	config := profile("simulator")
 	config.FleetAPIOrigin = server.URL
 	const wire = "refId:FlowadFixturePalace,refId:FlowadFixtureNamsan"
-	reply := newVCPSender(signer, config)(context.Background(), virtual.VIN, "Bearer "+account.access,
-		waypointRequest{Waypoints: wire, TripPlan: &tripPlanOptions{StartSOE: 80, ArrivalSOE: 50}})
+	request := waypointRequest{Waypoints: wire, TripPlan: &tripPlanOptions{StartSOE: 80, ArrivalSOE: 50}, TestCase: testCase}
+	reply := newVCPSender(signer, config)(context.Background(), virtual.VIN, "Bearer "+account.access, request)
 	fleet.mu.Lock()
 	defer fleet.mu.Unlock()
 	if reply.Response == nil || !reply.Response.Result || !reply.SignedCommandAttempted || !virtual.Trace.HMACVerified || virtual.Destination != "refId:FlowadFixtureNamsan" || virtual.Count != 1 {
 		t.Fatalf("SDK send did not complete %+v, navigation count %d", reply, virtual.Count)
+	}
+	if testCase != "" {
+		d := reply.VCPDiagnostics.Decoded
+		if d == nil || d.ActionStatus == nil || *d.ActionStatus != 0 || d.ResponseAuth != "VERIFIED" || reply.VCPDiagnostics.SignedActions != 1 {
+			t.Fatalf("unexpected matrix response %+v", d)
+		}
 	}
 	captureMu.Lock()
 	original := bytes.Clone(captured)
@@ -73,6 +84,12 @@ func TestSimulatorUsesRealSDKAndRejectsReplayedOrAlteredCommands(t *testing.T) {
 	var message vcp.RoutableMessage
 	if err := proto.Unmarshal(original, &message); err != nil {
 		t.Fatal(err)
+	}
+	if testCase != "" {
+		preview, err := marshalMatrixAction(request)
+		if err != nil || !bytes.Equal(preview, message.GetProtobufMessageAsBytes()) {
+			t.Fatal("signed navigation Action differs from preview")
+		}
 	}
 	var action car.Action
 	if err := proto.Unmarshal(message.GetProtobufMessageAsBytes(), &action); err != nil {

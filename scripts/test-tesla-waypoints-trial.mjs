@@ -22,7 +22,8 @@ class Element {
  reset(){}
 }
 const nodes=Object.fromEntries([...html.matchAll(/\bid="([^"]+)"/g)].map(([,id])=>[id,new Element()]));
-const calls=[],copied=[];
+const calls=[],copied=[],downloads=[],confirmations=[];
+let allowConfirmation=false;
 const places=['fixture_place_aaa','fixture_place_bbb'].map((id,i)=>({
  id,name:i?'장소 B':'장소 A',address:'공개 주소',types:['tourist_attraction'],location:{latitude:37,longitude:127},
  access:{location:{latitude:37,longitude:127},meters:0},roadAccess:'OSRM_DRIVING_ROAD_WITHIN_100M'
@@ -45,6 +46,7 @@ const fetch=async(url,init)=>{
     CASE_3_COORDINATE_REFID:{waypoints:'refId:37.554599,126.971647,refId:37.460191,126.440696',format:'COORDINATE_REFIDS'}
    };
    serverPlan={planId:'test-plan',command:'navigation_waypoints_request',vehicleName:'시험 차량',apiStatus:'NOT_SENT',
+    testCase:body.testCase,placeLabels:body.placeIds.map(id=>places.find(place=>place.id===id)?.name),
     vcpCase:body.vcpCase,attemptedCommands:0,canSend:true,expiresAt:Date.now()/1000+300,
     placeCount:body.placeIds.length,verifiedCount:body.placeIds.length,requestedOrder:body.placeIds,
     dryRun:{approval:'test-approval',plannedCommandCount:1,body:bodyByCase[body.vcpCase]??{waypoints:body.placeIds.map(id=>'refId:'+id).join(',')}}};
@@ -53,12 +55,19 @@ const fetch=async(url,init)=>{
   if(action==='send')return {...serverPlan,apiStatus:'ACCEPTED',attemptedCommands:1,canSend:false,pending:true};
   if(action==='report')return {...serverPlan,apiStatus:'ACCEPTED',attemptedCommands:1,canSend:false,observation:{source:'USER_REPORTED',...body.observation}};
   if(action==='reset')return {plan:null};
+  if(action==='result')return {testRunId:body.planId,testCase:serverPlan.testCase,attemptedCommands:1};
   throw Error(action);
  };
  return response(result());
 };
 const context=vm.createContext({signedWaypointMessages,
- location:{pathname:'/flowad/tesla-waypoints-trial',hash:''},document:{getElementById:id=>nodes[id],createElement:()=>new Element()},navigator:{clipboard:{writeText:async text=>copied.push(text)}},
+ location:{pathname:'/flowad/tesla-waypoints-trial',hash:''},document:{body:new Element(),getElementById:id=>nodes[id],createElement:tag=>{
+  const element=new Element();
+  if(tag==='a'){element.click=()=>{downloads.at(-1).filename=element.download;};element.remove=()=>{};}
+  return element;
+ }},navigator:{clipboard:{writeText:async text=>copied.push(text)}},
+ confirm:text=>{confirmations.push(text);return allowConfirmation;},
+ Blob,URL:{createObjectURL:blob=>{downloads.push({blob});return 'blob:test';},revokeObjectURL:()=>{}},setTimeout:callback=>callback(),
  fetch,URLSearchParams,Option:class{constructor(label,value){this.label=label;this.value=value;}},
  FormData:class{constructor(form){this.data=form.data??{}}get(key){return this.data[key]??''}getAll(key){return this.get(key)}}
 });
@@ -146,6 +155,30 @@ for(const [vcpCase,placeIds,preview] of [
  await nodes.reset.onclick();
 }
 console.log('PASS: VCP cases, Place ID refresh, consent, observation, JSON export and next case.');
+
+nodes.vcpCase.value='T-02A';nodes.vcpCase.change();
+assert.equal(nodes.dry.disabled,true);
+for(const place of places){
+ nodes.placeId.value=place.id;await submit('verify');
+}
+const initialMatrixSends=calls.filter(call=>call.action==='send').length;
+await nodes.dry.onclick();
+assert.deepEqual(calls.at(-1).body,{placeIds:places.map(place=>place.id),testCase:'T-02A',accessCode:'test-code'});
+assert.equal(nodes.observation.hidden,true);
+nodes.consent.checked=true;nodes.consent.onchange();
+nodes.send.onclick();await settle();
+assert.match(confirmations.at(-1),/시험 차량 · T-02A[\s\S]*navigation_waypoints_request[\s\S]*장소 A → 장소 B/);
+assert.equal(calls.filter(call=>call.action==='send').length,initialMatrixSends);
+allowConfirmation=true;
+nodes.send.onclick();nodes.send.onclick();await settle();
+assert.equal(calls.filter(call=>call.action==='send').length,initialMatrixSends+1);
+await submit('observation',{behaviors:['FULL_NATIVE_ROUTE'],orderMatches:'yes',observedCount:'2'});
+assert.equal(calls.at(-1).body.observation.orderMatches,true);
+await nodes.download.onclick();
+assert.equal(calls.at(-1).action,'result');
+assert.equal(downloads[0].filename,'tesla-T-02A-test-plan.json');
+assert.deepEqual(JSON.parse(await downloads[0].blob.text()),{testRunId:'test-plan',testCase:'T-02A',attemptedCommands:1});
+console.log('PASS: matrix confirmation cancellation, one click dispatch and saved JSON download.');
 
 const normalNodes=Object.fromEntries(Object.keys(nodes).map(id=>[id,new Element()]));
 const normal=vm.createContext({signedWaypointMessages,

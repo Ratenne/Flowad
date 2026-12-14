@@ -35,6 +35,7 @@ export interface Env {
   TESLA_MULTI_STOP_SEND_ENABLED?: string;
   TESLA_GPS_TRIAL_ENABLED?: string;
   TESLA_WAYPOINTS_TRIAL_ENABLED?: string;
+  TESLA_WAYPOINTS_MATRIX_SEND_ENABLED?: string;
   TESLA_WAYPOINTS_TRIAL_ACCESS_CODE?: string;
   GOOGLE_PLACES_KEY?: string;
   GOOGLE_PLACE_MAPPING_ENABLED?: string;
@@ -109,9 +110,18 @@ export interface WaypointsTrial {
   diagnostics?:WaypointsCommandDiagnostics;
   proxyState?:import('./tesla-waypoints-proxy').ProxyState;
   observation?:import('./tesla-waypoints-trial').TrialObservation;
+  matrix?:{
+    id:import('./tesla-waypoints-matrix').MatrixCase;
+    timestampMs:number;
+    vehicleRef:string;
+    wire:ReturnType<typeof import('./tesla-waypoints-matrix').matrixWire>;
+    action?:{actionHex:string;actionBytes:number};
+    placeLabels:string[];
+    commandDispatch?:'WORKER_TO_PROXY'|'WORKER_TO_FLEET';
+  };
 }
 export interface Plan {
-  mode?: 'MULTI_STOP'|'GPS_TRIAL'|'WAYPOINTS_TRIAL'|'WAYPOINTS';
+  mode?: 'MULTI_STOP'|'GPS_TRIAL'|'WAYPOINTS_TRIAL'|'WAYPOINTS_MATRIX'|'WAYPOINTS';
   waypointsTrial?:WaypointsTrial;
   gpsTrial?: {
     courseId:string; courseName:string; vehicleName:string;

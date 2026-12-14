@@ -13,6 +13,7 @@
   "vars": {
     "TESLA_MULTI_STOP_MODE": "enabled",
     "TESLA_MULTI_STOP_SEND_ENABLED": "true",
+    "TESLA_WAYPOINTS_MATRIX_SEND_ENABLED": "false",
     "GOOGLE_PLACE_MAPPING_ENABLED": "true",
     "NAVER_MAP_KEY_PARAMETER": "ncpKeyId",
     "FREE_PLAN_MODE": "true",

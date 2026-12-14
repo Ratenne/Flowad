@@ -9,10 +9,10 @@ const command='navigation_waypoints_request';
 const opaque=z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const capabilitySchema=z.object({
  protocol:z.literal('flowad-waypoints-v1'),instance:opaque,build:z.string().max(80),sdkCommit:z.string().max(64),
- command:z.string().max(80),keyStatus:z.enum(['READY','PROXY_KEY_MISSING','PROXY_KEY_INVALID','PROXY_KEY_MISMATCH']),environment:z.enum(['LIVE','SIMULATOR']).optional(),keyFingerprint:z.string().regex(/^[a-f0-9]{64}$/).optional(),signature:opaque
+ command:z.string().max(80),keyStatus:z.enum(['READY','PROXY_KEY_MISSING','PROXY_KEY_INVALID','PROXY_KEY_MISMATCH']),environment:z.enum(['LIVE','SIMULATOR']).optional(),keyFingerprint:z.string().regex(/^[a-f0-9]{64}$/).optional(),matrix:z.literal('waypoints-matrix-v1').optional(),signature:opaque
 });
 export type ProxyVersionDiagnostic='PROXY_CAPABILITY_SCHEMA_INVALID'|'PROXY_BUILD_MISMATCH'|'PROXY_SDK_COMMIT_MISMATCH';
-export type ProxyState={proxySupport:string;proxyBuild?:string;proxyVersionDiagnostic?:ProxyVersionDiagnostic};
+export type ProxyState={proxySupport:string;proxyBuild?:string;proxySdkCommit?:string;proxyVersionDiagnostic?:ProxyVersionDiagnostic};
 class ProxyVersionFailure extends Failure {
  constructor(readonly diagnostic:ProxyVersionDiagnostic){super('PROXY_VERSION_UNVERIFIED',503);}
 }
@@ -22,7 +22,10 @@ const errorCodes=['UNSUPPORTED','PROXY_AUTH_FAILED','PROXY_REPLAY','PROXY_RATE_L
  'COMMAND_RESULT_UNKNOWN','COMMAND_TIMEOUT','COMMAND_REJECTED','REAUTH_REQUIRED','PERMISSION_DENIED','PAYMENT_REQUIRED','INCORRECT_REGION','TESLA_RATE_LIMIT'] as const;
 const vcpDiagnostics=z.object({sessionRequests:z.number().int().nonnegative(),signedActions:z.number().int().nonnegative(),
  authMethod:z.literal('HMAC').optional(),requestFlags:z.number().int().nonnegative().optional(),commandBytes:z.number().int().nonnegative().optional(),
- responseBytes:z.number().int().nonnegative(),responseFault:z.number().int().nonnegative().optional()});
+ responseBytes:z.number().int().nonnegative(),responseFault:z.number().int().nonnegative().optional(),
+ decoded:z.object({decodeStatus:z.enum(['NOT_AVAILABLE','FAILED','MISSING_ACTION_STATUS','DECODED']),
+  responseAuth:z.enum(['UNKNOWN','VERIFIED','UNVERIFIED_PLAINTEXT']),actionStatus:z.number().int().optional(),
+  envelopeOperationStatus:z.number().int().optional(),envelopeFault:z.number().int().optional()}).optional()});
 export type VCPDiagnostics=z.infer<typeof vcpDiagnostics>;
 const replySchema=z.object({error:z.enum(errorCodes).optional(),
  failureStage:z.enum(['PROXY','VCP_SESSION','TESLA_COMMAND']).optional(),
@@ -47,14 +50,14 @@ async function signedHeaders(key:CryptoKey,method:string,path:string,instance:st
  const material=['v1',method,path,timestamp,requestNonce,instance,await hash(body),await hash(authorization)].join('\n');
  const signature=url64(await crypto.subtle.sign('HMAC',key,bytes(material)));
  return {'X-Flowad-Time':timestamp,'X-Flowad-Nonce':requestNonce,'X-Flowad-Instance':instance,'X-Flowad-Signature':signature,
-  ...(authorization?{Authorization:authorization,'Content-Type':'application/json'}:{})};
+  ...(authorization?{Authorization:authorization}:{}),...(method==='POST'?{'Content-Type':'application/json'}:{})};
 }
 export async function probeWaypointsProxy(env:Env,config=liveTeslaConfiguration(env),fault='normal'):Promise<ReadyProxy>{
  const invalid=proxyConfigurationIssue(env,config);
  if(invalid)throw new Failure(invalid,503);
  const origin=new URL(config.waypointsProxyOrigin!).origin,key=await crypto.subtle.importKey('raw',from64(proxySecret(env,config)!),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
  if(fault!=='normal'&&config.environment!=='SIMULATOR')throw new Failure('PROXY_NOT_CONFIGURED',503);
- const capability=['sdk-version','environment'].includes(fault)?fault:config.vcpTrialCapability?'vcp-trial':config.extendedCapability?'extended':'';
+ const capability=['sdk-version','environment'].includes(fault)?fault:config.matrixCapability?'waypoints-matrix':config.vcpTrialCapability?'vcp-trial':config.extendedCapability?'extended':'';
  const path=(config.proxyPathPrefix??'')+'/capabilities'+(capability?'/'+capability:''),requestNonce=nonce();
  let request;
  try{
@@ -73,7 +76,8 @@ export async function probeWaypointsProxy(env:Env,config=liveTeslaConfiguration(
  const parsed=capabilitySchema.safeParse(request.data);
  if(!parsed.success)throw new ProxyVersionFailure('PROXY_CAPABILITY_SCHEMA_INVALID');
  const c=parsed.data;
- const proof=[c.environment?'capability-v2':'capability-v1',requestNonce,c.instance,c.build,c.sdkCommit,c.command,c.keyStatus,...(c.environment?[c.environment,c.keyFingerprint??'']:[])].join('\n');
+ if(config.matrixCapability&&!c.matrix)throw new Failure('PROXY_COMMAND_UNSUPPORTED',503);
+ const proof=[c.matrix?'capability-v3':c.environment?'capability-v2':'capability-v1',requestNonce,c.instance,c.build,c.sdkCommit,c.command,c.keyStatus,...(c.environment?[c.environment,c.keyFingerprint??'']:[]),...(c.matrix?[c.matrix]:[])].join('\n');
  if(!await crypto.subtle.verify('HMAC',key,from64(c.signature),bytes(proof)))throw new Failure('PROXY_AUTH_FAILED',403);
  if(c.command!==command)throw new Failure('PROXY_COMMAND_UNSUPPORTED',503);
  if((config.extendedCapability&&!c.environment)||(c.environment??'LIVE')!==config.environment)throw new Failure('PROXY_ENVIRONMENT_MISMATCH',503);
@@ -81,12 +85,21 @@ export async function probeWaypointsProxy(env:Env,config=liveTeslaConfiguration(
  if(c.sdkCommit!==config.expectedSdkCommit)throw new ProxyVersionFailure('PROXY_SDK_COMMIT_MISMATCH');
  if(config.expectedPublicKeyFingerprint&&c.keyFingerprint!==config.expectedPublicKeyFingerprint)throw new Failure('PROXY_KEY_MISMATCH',503);
  if(c.keyStatus!=='READY')throw new Failure(c.keyStatus,503);
- return {proxySupport:'SUPPORTED',proxyBuild:c.build,instance:c.instance,origin,key,config};
+ return {proxySupport:'SUPPORTED',proxyBuild:c.build,proxySdkCommit:c.sdkCommit,instance:c.instance,origin,key,config};
 }
-export async function waypointsProxyState(env:Env,config=liveTeslaConfiguration(env)):Promise<ProxyState>{
+export async function previewMatrixWaypoints(proxy:ReadyProxy,body:unknown){
+ const path='/preview/waypoints-matrix',text=JSON.stringify(body);
+ const headers=await signedHeaders(proxy.key,'POST',path,proxy.instance,text,'',nonce());
+ const reply=await httpJson(proxy.origin+path,{method:'POST',headers,body:text},proxy.config.capabilityTimeoutMs,{maxBytes:10000});
+ const parsed=z.object({actionHex:z.string().regex(/^(?:[0-9a-f]{2})+$/).max(9000),actionBytes:z.number().int().positive()}).safeParse(reply.data);
+ if(reply.status!==200||!parsed.success||parsed.data.actionHex.length!==2*parsed.data.actionBytes)throw new Failure('PROXY_PREVIEW_FAILED',503);
+ return parsed.data;
+}
+export async function waypointsProxyState(env:Env,config=liveTeslaConfiguration(env),ready?:(proxy:ReadyProxy)=>Promise<void>):Promise<ProxyState>{
  try{
-  const {proxySupport,proxyBuild}=await probeWaypointsProxy(env,config);
-  return {proxySupport,proxyBuild};
+  const proxy=await probeWaypointsProxy(env,config);
+  await ready?.(proxy);
+  return {proxySupport:proxy.proxySupport,proxyBuild:proxy.proxyBuild,...(config.matrixCapability?{proxySdkCommit:proxy.proxySdkCommit}:{})};
  }catch(error){
   if(error instanceof ProxyVersionFailure)return {proxySupport:error.code,proxyVersionDiagnostic:error.diagnostic};
   return {proxySupport:error instanceof Failure?error.code:'PROXY_UNAVAILABLE'};

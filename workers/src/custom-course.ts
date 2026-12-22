@@ -144,13 +144,16 @@ export function mountCustomCourseApi(app: Hono<Bindings>) {
     const input = customCourseInput.parse(await c.req.json());
     const roundTrip = input.roundTrip !== false;
     const originPoint = point(0, 'ORIGIN', input.origin.name ?? '출발지', input.origin.latitude, input.origin.longitude);
-    const stopPoints: Point[] = input.stops.map((s, idx) => ({
-      ...point(idx + 1, idx === input.stops.length - 1 ? 'DESTINATION' : 'SCENIC_WAYPOINT', s.name, s.latitude, s.longitude),
-      source: s.placeId ? 'GOOGLE_PLACES' : 'USER_INPUT',
-      verification: 'UNVERIFIED_ACCESS',
-      ...(s.placeId ? { poiId: s.placeId } : {}),
-      ...(s.address?.trim() ? { roadAddress: s.address.trim() } : {})
-    }));
+    const stopPoints: Point[] = input.stops.map((s, idx) => {
+      const cleanedAddress = s.address?.replace(/^대한민국\s+/, '').trim();
+      return {
+        ...point(idx + 1, idx === input.stops.length - 1 ? 'DESTINATION' : 'SCENIC_WAYPOINT', s.name, s.latitude, s.longitude),
+        source: s.placeId ? 'GOOGLE_PLACES' : 'USER_INPUT',
+        verification: 'UNVERIFIED_ACCESS',
+        ...(s.placeId ? { poiId: s.placeId } : {}),
+        ...(cleanedAddress ? { roadAddress: cleanedAddress } : {})
+      };
+    });
     const routePoints: Point[] = [originPoint, ...stopPoints];
     if (roundTrip) {
       routePoints.push(point(routePoints.length, 'RETURN', '복귀 지점', input.origin.latitude, input.origin.longitude));

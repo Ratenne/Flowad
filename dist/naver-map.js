@@ -97,3 +97,52 @@ export function createNaverMapView({container,status,confirmButton,onAvailabilit
   close(){revision++;controller?.abort();controller=null;clear();onAvailability({ready:false,search:false});status.textContent='';}
  };
 }
+
+let sharedMapConfigPromise=null,sharedGeocoderPromise=null,sharedGeocoderSeq=0;
+export async function searchNaverAddress(query,{fetcher=globalThis.fetch,win=window,doc=document,timeoutMs=8000}={}){
+ if(typeof query!=='string'||query.trim().length<2)return [];
+ try{
+  if(!win.naver?.maps?.Service?.geocode){
+   if(!sharedMapConfigPromise){
+    sharedMapConfigPromise=fetcher('./api/location/map-config',{cache:'no-store'})
+     .then(async r=>{if(!r.ok)throw Error('MAP_CONFIG_UNAVAILABLE');return r.json();})
+     .catch(err=>{sharedMapConfigPromise=null;throw err;});
+   }
+   const config=await sharedMapConfigPromise;
+   if(config?.provider!=='NAVER'||config.addressSearch!==true||typeof config.keyId!=='string'||!/^[A-Za-z0-9_-]{4,200}$/.test(config.keyId))return [];
+   const keyParameter=config.keyParameter??'ncpKeyId';
+   if(!['ncpKeyId','ncpClientId'].includes(keyParameter))return [];
+   if(!sharedGeocoderPromise){
+    sharedGeocoderPromise=new Promise((resolve,reject)=>{
+     const script=doc.createElement('script'),callback='flowadNaverGeocoderReady'+(++sharedGeocoderSeq);
+     let settled=false,readyTimer=null;
+     const finish=err=>{if(settled)return;settled=true;clearTimeout(timer);clearTimeout(readyTimer);delete win[callback];if(err){script.remove();reject(Error(err));}else resolve(win.naver.maps);};
+     const timer=setTimeout(()=>finish('NAVER_GEOCODER_TIMEOUT'),timeoutMs);
+     const ready=()=>{if(settled)return;if(win.naver?.maps?.Service?.geocode)finish();else readyTimer=setTimeout(ready,25);};
+     win[callback]=ready;
+     script.onerror=()=>finish('NAVER_GEOCODER_UNAVAILABLE');
+     script.src='https://oapi.map.naver.com/openapi/v3/maps.js?'+new URLSearchParams({[keyParameter]:config.keyId,callback,submodules:'geocoder'});
+     script.async=true;script.referrerPolicy='strict-origin';doc.head.append(script);
+    }).catch(err=>{sharedGeocoderPromise=null;throw err;});
+   }
+   await sharedGeocoderPromise;
+  }
+  const maps=win.naver?.maps;
+  if(!maps?.Service?.geocode)return [];
+  const response=await new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>reject(Error('ADDRESS_SEARCH_TIMEOUT')),timeoutMs);
+   maps.Service.geocode({query:query.trim()},(status,result)=>{
+    clearTimeout(timer);
+    if(status!==maps.Service.Status.OK)reject(Error('ADDRESS_SEARCH_UNAVAILABLE'));else resolve(result);
+   });
+  });
+  return (response?.v2?.addresses??[]).flatMap((item,idx)=>{
+   const lat=Number(item.y),lng=Number(item.x),road=typeof item.roadAddress==='string'?item.roadAddress.trim():'',jibun=typeof item.jibunAddress==='string'?item.jibunAddress.trim():'';
+   const address=road||jibun;
+   if(!address||!(lat>=32&&lat<=40&&lng>=124&&lng<=132))return [];
+   return [{id:'naver-'+idx+'-'+lat.toFixed(6)+'-'+lng.toFixed(6),name:address,address,latitude:lat,longitude:lng,source:'NAVER_GEOCODER'}];
+  });
+ }catch{
+  return [];
+ }
+}

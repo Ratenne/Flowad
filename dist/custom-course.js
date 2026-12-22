@@ -1,3 +1,5 @@
+import { searchNaverAddress } from './naver-map.js';
+
 const safe = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
 
 export function initCustomCourseModal({
@@ -68,9 +70,8 @@ export function initCustomCourseModal({
       return;
     }
     resultsEl.innerHTML = searchResults.map((item, idx) => {
-      const badgeMap = { KAKAO_ADDRESS: '카카오 주소', KAKAO_KEYWORD: '카카오 장소', GOOGLE_PLACES: 'Google', OSM_POI: 'OSM' };
-      const badge = badgeMap[item.source] || 'OSM';
-      const sub = [item.address, badge].filter(Boolean).join(' · ');
+      const badge = item.source === 'NAVER_GEOCODER' ? '네이버 주소' : item.source === 'KAKAO_ADDRESS' ? '카카오 주소' : item.source === 'KAKAO_KEYWORD' ? '카카오 장소' : item.source === 'GOOGLE_PLACES' ? 'Google' : 'OSM';
+      const sub = [item.address && item.address !== item.name ? item.address : '', badge].filter(Boolean).join(' · ');
       return `<button type="button" class="button-secondary" data-place-add="${idx}" style="text-align:left"><strong>${safe(item.name)}</strong><br><small>${safe(sub)}</small></button>`;
     }).join('');
   }
@@ -90,15 +91,35 @@ export function initCustomCourseModal({
           ? { latitude: origin.lat, longitude: origin.lng }
           : {})
       };
-      const res = await fetch('./api/places/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        cache: 'no-store'
-      });
-      if (!res.ok) throw Error('SEARCH_FAILED');
-      const data = await res.json();
-      searchResults = Array.isArray(data.results) ? data.results : [];
+      const [naverSettled, backendSettled] = await Promise.allSettled([
+        searchNaverAddress(query),
+        fetch('./api/places/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          cache: 'no-store'
+        }).then(async res => {
+          if (!res.ok) throw Error('SEARCH_FAILED');
+          const data = await res.json();
+          return Array.isArray(data.results) ? data.results : [];
+        })
+      ]);
+      const naverResults = naverSettled.status === 'fulfilled' ? naverSettled.value : [];
+      const backendResults = backendSettled.status === 'fulfilled' ? backendSettled.value : [];
+      const merged = [...naverResults];
+      for (const item of backendResults) {
+        const key = String(item.address || item.name || '').replace(/\s+/g, '');
+        const dup = merged.some(existing =>
+          String(existing.address || existing.name || '').replace(/\s+/g, '') === key &&
+          Math.abs(existing.latitude - item.latitude) < 0.0005 &&
+          Math.abs(existing.longitude - item.longitude) < 0.0005
+        );
+        if (!dup) merged.push(item);
+      }
+      if (naverSettled.status === 'rejected' && backendSettled.status === 'rejected') {
+        throw Error('SEARCH_FAILED');
+      }
+      searchResults = merged.slice(0, 10);
       renderResults();
       statusEl.textContent = searchResults.length
         ? `${searchResults.length}개 검색 결과 중 추가할 장소를 선택하세요.`

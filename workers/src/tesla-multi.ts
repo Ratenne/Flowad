@@ -62,8 +62,9 @@ export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
    const jusoKey=c.env.JUSO_MAP_API_KEY?.trim();
    const jusoReady=!!jusoKey&&/^[A-Za-z0-9._+/=-]+$/.test(jusoKey);
    const stops=await Promise.all(trusted.stops.map(async stop=>{
-    if(stop.roadAddress?.trim()){
-     return {...stop,roadAddress:stop.roadAddress.trim(),addressSource:'USER_SELECTED' as const,plannedMethod:'C03_ADDRESS' as const};
+    const preserved=stop.roadAddress?.trim()||null;
+    if(preserved){
+     return {...stop,roadAddress:preserved,addressSource:'SEARCH' as const,plannedMethod:'C03_ADDRESS' as const};
     }
     const kakaoMatch=kakaoKey?await reverseGeocodeKakao(stop.latitude,stop.longitude,kakaoKey).catch(()=>null):null;
     if(kakaoMatch?.label){

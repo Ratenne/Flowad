@@ -15,6 +15,7 @@
     "TESLA_MULTI_STOP_SEND_ENABLED": "true",
     "GOOGLE_PLACE_MAPPING_ENABLED": "true",
     "NAVER_MAP_KEY_PARAMETER": "ncpKeyId",
+    "NAVER_MAP_GEOCODING_ENABLED": "true",
     "FREE_PLAN_MODE": "true",
     "ROAD_ROUTING_URL": "https://ratenne-flowad-osrm-validation.hf.space",
     "ROAD_KEEPALIVE_ENABLED": "false",

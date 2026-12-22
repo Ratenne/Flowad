@@ -68,9 +68,10 @@ export interface GooglePlaceReference {
 export interface Point extends Coordinate {
   googlePlace?:GooglePlaceReference;
   googlePlaceMappingIssue?:'GOOGLE_PLACE_IDENTITY_UNVERIFIED';
-  poiId?:string;region?:string;poiLocation?:Coordinate;roadAddress?:string;
+  poiId?:string;region?:string;poiLocation?:Coordinate;
   order: number; type: string; name: string; source: string;
   verification: string; originalSnapDistanceMeters: number | null;
+  roadAddress?: string;
 }
 export interface Leg { fromOrder: number; toOrder: number; distanceKm: number; durationSeconds: number; geometry: Coordinate[] | null }
 export interface Route {
@@ -81,7 +82,7 @@ export interface Route {
 export interface Stop extends Coordinate {
   order: number; kind: string; name: string; navigationText: string;
   googlePlace?:GooglePlaceReference;googlePlaceMappingIssue?:'GOOGLE_PLACE_IDENTITY_UNVERIFIED';
-  roadAddress?:string|null; addressSource?:'JUSO_MAP'|'KAKAO_LOCAL'|'USER_SELECTED'|'NONE'; plannedMethod?:'C03_ADDRESS'|'C01_GPS';
+  roadAddress?:string|null; addressSource?:'JUSO_MAP'|'KAKAO_LOCAL'|'SEARCH'|'USER_SELECTED'|'NONE'; plannedMethod?:'C03_ADDRESS'|'C01_GPS';
 }
 export interface RelayLastResult {
   order: number;

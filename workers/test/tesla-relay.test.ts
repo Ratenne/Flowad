@@ -80,7 +80,7 @@ it('returns 409 VEHICLE_ASLEEP when offline and wakes vehicle when wakeIfAsleep 
     external((url,init)=>{
       if(url===AUDIENCE+'/api/1/vehicles/TEST-VIN')return json({response:{state}});
       if(url.endsWith('/wake_up')){wakeCalls++;state='online';return json({response:{state:'online'}});}
-      if(url.includes('/vehicle_data?endpoints=drive_state'))return json({response:{drive_state:{latitude:37.56,longitude:126.97,active_route_destination:null,active_route_latitude:null,active_route_longitude:null,shift_state:'P'}}});
+      if(url.includes('/vehicle_data?endpoints='))return json({response:{drive_state:{latitude:37.56,longitude:126.97,active_route_destination:null,active_route_latitude:null,active_route_longitude:null,shift_state:'P'}}});
       if(url.endsWith('/command/navigation_gps_request')){gpsBodies.push(JSON.parse(String(init?.body)));return json({response:{result:true}});}
       throw Error('Unexpected url: '+url);
     });
@@ -116,7 +116,7 @@ it('verifies C03_ADDRESS route changes and falls back to C01_GPS on C03 failure'
     external((url,init)=>{
       calls.push({url,body:init?.body?JSON.parse(String(init.body)):undefined});
       if(url===AUDIENCE+'/api/1/vehicles/TEST-VIN')return json({response:{state:'online'}});
-      if(url.includes('/vehicle_data?endpoints=drive_state')){
+      if(url.includes('/vehicle_data?endpoints=')){
         driveCalls++;
         if(c03Mode==='ok-changed'&&driveCalls%2===0){
           return json({response:{drive_state:{latitude:37.56,longitude:126.97,active_route_destination:'서울역',active_route_latitude:37.5546,active_route_longitude:126.9716,shift_state:'P'}}});
@@ -158,12 +158,12 @@ it('returns lightweight drive state from GET /api/tesla/navigation/relay/status'
   const env=envConfig();
   const a=await authenticated({},env);
   external(url=>{
-    if(url.includes('/vehicle_data?endpoints=drive_state')){
+    if(url.includes('/vehicle_data?endpoints=')){
       return json({response:{drive_state:{latitude:37.5546,longitude:126.9716,active_route_destination:'서울역',active_route_latitude:37.5546,active_route_longitude:126.9716,shift_state:'D'}}});
     }
     throw Error('Unexpected url: '+url);
   });
   const res=await call('/api/tesla/navigation/relay/status',undefined,{headers:a.headers,env});
   expect(res.status).toBe(200);
-  expect(await res.json()).toEqual({latitude:37.5546,longitude:126.9716,activeRouteDestination:'서울역',shiftState:'D'});
+  expect(await res.json()).toEqual({latitude:37.5546,longitude:126.9716,activeRouteDestination:'서울역',activeRouteLatitude:37.5546,activeRouteLongitude:126.9716,shiftState:'D',locationGranted:true});
 });

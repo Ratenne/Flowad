@@ -163,7 +163,7 @@ export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
    const l=deps.lease(c),s=l.data;
    const vehicleId=deps.selected(s),vin=s.vehicles[vehicleId];
    const driveState=await new TeslaClient(c.env,l).getDriveState(vin);
-   return c.json({latitude:driveState.latitude,longitude:driveState.longitude,activeRouteDestination:driveState.activeRouteDestination,shiftState:driveState.shiftState});
+   return c.json({latitude:driveState.latitude,longitude:driveState.longitude,activeRouteDestination:driveState.activeRouteDestination,activeRouteLatitude:driveState.activeRouteLatitude,activeRouteLongitude:driveState.activeRouteLongitude,shiftState:driveState.shiftState,locationGranted:!!s.locationGranted});
   }catch(e){
    const error=e instanceof Failure?e:new Failure('SERVICE_UNAVAILABLE',503);
    return c.json({error:error.code},error.status);

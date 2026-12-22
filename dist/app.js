@@ -1513,7 +1513,11 @@ $('#detailDialog').addEventListener('click',async e=>{
    const response=await fetch('./api/tesla/navigation/relay/status',{cache:'no-store'});
    if(!response.ok)return;
    const status=await response.json();
-   if(typeof status?.latitude!=='number'||typeof status?.longitude!=='number')return;
+   if(typeof status?.latitude!=='number'||typeof status?.longitude!=='number'){
+    relayState.lastPollText=status?.locationGranted===false?'차량 위치 권한이 없습니다. 설정 → 차량에서 위치 권한을 연결해 주세요.':'차량 위치 좌표를 받지 못했어요. (설정 → 차량에서 위치 권한 연결 확인)';
+    renderRelay();
+    return;
+   }
    const dist=haversineMeters(status.latitude,status.longitude,curStop.latitude,curStop.longitude);
    relayState.lastPollText='최근 위치 확인: '+curStop.name+'까지 약 '+Math.round(dist)+'m';
    if(dist<=250&&!relayState.autoSentOrders.has(nextStop.order)&&!navigationBusy){

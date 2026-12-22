@@ -143,7 +143,18 @@ export class TeslaClient {
     }, true);
   }
   async getDriveState(vin: string): Promise<DriveStateReading> {
-    const raw = await this.get(`/api/1/vehicles/${encodeURIComponent(vin)}/vehicle_data?endpoints=drive_state`);
+    const base = `/api/1/vehicles/${encodeURIComponent(vin)}/vehicle_data?endpoints=`;
+    let raw: unknown;
+    if (this.lease.data.locationGranted) {
+      try {
+        raw = await this.get(base + 'location_data%3Bdrive_state');
+      } catch (e) {
+        if (e instanceof Failure && e.code === 'PERMISSION_DENIED') raw = await this.get(base + 'drive_state');
+        else throw e;
+      }
+    } else {
+      raw = await this.get(base + 'drive_state');
+    }
     const ds = (raw as { response?: { drive_state?: Record<string, unknown> } } | null)?.response?.drive_state;
     const asNum = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
     const asStr = (v: unknown) => (typeof v === 'string' && v.trim().length > 0 ? v.trim() : null);

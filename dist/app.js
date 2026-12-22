@@ -598,7 +598,7 @@ async function lookupLocationAddress(location){
   }else if(response.ok){
    const match=await response.json();
    if(typeof match.label==='string'&&match.label.trim()){
-    if(match.type==='BUILDING'||match.type==='ROAD_ADDRESS')label=match.label;
+    if(match.type==='BUILDING'||match.type==='ROAD_ADDRESS')label=(location.quality==='APPROXIMATE'||location.fallbackUsed?'가까운 주소 · ':'')+match.label;
     if(match.type==='NEARBY_ADDRESS')label='가까운 주소 · '+match.label;
     if(label)status=match.source==='JUSO_MAP'?'도로명주소 서비스 조회 결과':'주소 확인됨';
    }
@@ -639,8 +639,8 @@ function applyLocation(location){
  state.wind=2;
  state.weather='sunny';
  recommendations=[];
- const lookupAddress=!location.fallbackUsed&&location.quality!=='APPROXIMATE'&&(['gps','tesla','pleos'].includes(location.kind)||location.source==='MAP_PICK')&&!location.addressLabel;
- location.addressStatus=lookupAddress?'주소 확인 중…':location.quality==='APPROXIMATE'?'대략적인 위치여서 건물 주소를 조회하지 않아요.':location.addressLabel?(location.source==='MAP_PICK'?'지도에서 선택한 주소':'차량에서 제공한 주소'):null;
+ const lookupAddress=(['gps','tesla','pleos'].includes(location.kind)||location.source==='MAP_PICK')&&!location.addressLabel&&Number.isFinite(location.lat)&&Number.isFinite(location.lng);
+ location.addressStatus=lookupAddress?'주소 확인 중…':location.addressLabel?(location.source==='MAP_PICK'?'지도에서 선택한 주소':'차량에서 제공한 주소'):null;
  state.weatherSource=location.kind==='demo'?'demo':'loading';
  paintLocation(location);
  if(savedCourse){

@@ -6,7 +6,7 @@ import type {Lease} from './repository';
 import {configured,TeslaClient,type DriveStateReading} from './tesla-client';
 import {Failure,now} from './utils';
 import {commandAcceptance,isKoreaItinerary,multiCapabilities,verifiedNavigationItinerary,navigationDryRun,requireMultiFeature,requireMultiSend,dispatchNavigation} from './tesla-navigation';
-import {lookupJusoAddress} from './juso-address';
+import {lookupBestKoreanAddress} from './juso-address';
 import {googlePlaceCoverage} from './google-place-mapping';
 import {mapGooglePlace,googlePlacesPolicy} from './google-places';
 import {resolve,addGoogleMappings} from './tickets';
@@ -60,7 +60,7 @@ export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
    const jusoKey=c.env.JUSO_MAP_API_KEY?.trim();
    const jusoReady=!!jusoKey&&/^[A-Za-z0-9._+/=-]+$/.test(jusoKey);
    const stops=await Promise.all(trusted.stops.map(async stop=>{
-    const match=jusoReady?await lookupJusoAddress(jusoKey,stop.latitude,stop.longitude).catch(()=>null):null;
+    const match=jusoReady?await lookupBestKoreanAddress(jusoKey,stop.latitude,stop.longitude).catch(()=>null):null;
     const roadAddress=match?.label?.trim()||null;
     const addressSource:'JUSO_MAP'|'NONE'=roadAddress?'JUSO_MAP':'NONE';
     const plannedMethod:'C03_ADDRESS'|'C01_GPS'=roadAddress?'C03_ADDRESS':'C01_GPS';

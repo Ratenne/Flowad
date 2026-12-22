@@ -170,7 +170,7 @@ assert.equal(get('#useApproximateLocation').hidden,false);
 get('#useApproximateLocation').click();
 assert.equal(context.state.location.quality,'APPROXIMATE');
 assert.equal(context.state.location.userConfirmed,true);
-assert.equal(addressEffects,0);
+assert.equal(addressEffects,1);
 assert.equal(weatherEffects,1);
 assert.equal(recommendationEffects,0,'Wait for the initial forecast instead of issuing a duplicate recommendation');
 context.updateResults();
@@ -189,14 +189,14 @@ assert.equal(manualOrigin.kind,'manual');
 assert.equal(manualOrigin.lat,35.1);
 context.updateResults();
 assert.equal(recommendationEffects,2);
-assert.equal(addressEffects,0);
+assert.equal(addressEffects,1);
 
 const normal=vm.runInContext('requestLocation()',context);
 finishFix({...gps,observedAt:Date.now(),quality:'HIGH',accuracyAccepted:true,userConfirmed:false});
 await normal;
 assert.equal(context.state.location.kind,'gps');
 assert.equal(context.state.location.lat,gps.lat);
-assert.equal(addressEffects,1);
+assert.equal(addressEffects,2);
 assert.equal(weatherEffects,3);
 context.updateResults();
 assert.equal(recommendationEffects,3);
@@ -208,7 +208,7 @@ finishFix({...gps,accuracy:1500,observedAt:Date.now(),quality:'LOW',accuracyAcce
 await deadlineFallback;
 assert.equal(context.state.location,beforeFallback);
 assert.equal(get('#useApproximateLocation').hidden,false,'A coarse fallback needs explicit confirmation');
-assert.equal(addressEffects,1,'A coarse deadline fallback must not request a precise address');
+assert.equal(addressEffects,2,'A coarse deadline fallback must not request a precise address');
 assert.equal(weatherEffects,3,'A coarse deadline fallback must not start weather/recommendation automatically');
 const savedTemplate={id:'dyn-resume-saved',savedTemplate:true};
 const openedSaved=[];
@@ -279,16 +279,17 @@ await deniedAddress;
 assert.equal(get('#locationLabel').textContent,'현재 위치');
 assert.doesNotMatch(get('#mainLocationStatus').textContent,/승인키|JUSO|BROWSER/);
 
+const lookedUp=[];
 const coarseContext = vm.createContext({
   state:{}, recommendations:[], routes:[], $:get,originSource,sameOrigin,
   invalidateLocationWork(){}, setLocating(){}, paintWeather(){}, updateResults(){},
   paintLocation(){}, render(){}, loadWeather(){},
-  lookupLocationAddress(){throw Error('Coarse coordinates must not identify an address');}
+  lookupLocationAddress(location){lookedUp.push(location);}
 });
 vm.runInContext(slice('function applyLocation(location)', 'function cancelLocationRequest()'), coarseContext);
 vm.runInContext("applyLocation({kind:'gps',quality:'APPROXIMATE',accuracy:500})", coarseContext);
-assert.equal(coarseContext.state.location.addressLabel, undefined);
-vm.runInContext("applyLocation({kind:'gps',quality:'LOW',accuracy:1500,fallbackUsed:true})", coarseContext);
-assert.equal(coarseContext.state.location.addressLabel, undefined);
+assert.equal(lookedUp.length, 0);
+vm.runInContext("applyLocation({kind:'gps',quality:'APPROXIMATE',accuracy:500,lat:37.56,lng:126.97})", coarseContext);
+assert.equal(lookedUp.length, 1);
 assert.match(vm.runInContext("describeOrigin({kind:'gps',source:'BROWSER_CACHE',quality:'LOW',accuracy:1500,fallbackUsed:true,observedAt:Date.now()})", addressContext), /대략적인 위치/);
 assert.match(vm.runInContext("describeOrigin({kind:'gps',quality:'APPROXIMATE',accuracy:500})", addressContext), /대략적인 위치/);

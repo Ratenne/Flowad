@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Bindings } from './types';
 import { coordinate } from './utils';
-import { JusoFailure,lookupJusoAddress } from './juso-address';
+import { JusoFailure,lookupBestKoreanAddress } from './juso-address';
 export const locations=new Hono<Bindings>();
 locations.post('/address',async c=>{
   const raw:unknown=await c.req.json().catch(()=>null),parsed=coordinate.safeParse(raw);
@@ -11,7 +11,7 @@ locations.post('/address',async c=>{
   const key=c.env.JUSO_MAP_API_KEY?.trim();
   if(!key||! /^[A-Za-z0-9._+/=-]+$/.test(key)){c.header('X-Flowad-Status','JUSO_NOT_CONFIGURED');return c.body(null,503);}
   try{
-    const match=await lookupJusoAddress(key,lat,lon);
+    const match=await lookupBestKoreanAddress(key,lat,lon);
     return match?c.json(match):c.body(null,204);
   }catch(e){c.header('X-Flowad-Status',e instanceof JusoFailure?e.message:'JUSO_UNAVAILABLE');return c.body(null,503);}
 });

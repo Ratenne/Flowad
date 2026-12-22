@@ -49,3 +49,70 @@ export async function lookupJusoAddress(key:string,latitude:number,longitude:num
   }catch(e){if(e instanceof JusoFailure)throw e;throw new JusoFailure(controller.signal.aborted?'JUSO_TIMEOUT':'JUSO_UNAVAILABLE');}
   finally{clearTimeout(timer);}
 }
+
+export type AddressMatch = { label: string; type: 'ROAD_ADDRESS' | 'NEARBY_ADDRESS'; source: 'JUSO_MAP' | 'OSM_NOMINATIM' };
+
+function formatNominatimKoreanAddress(data: unknown): string | null {
+  if (!data || typeof data !== 'object') return null;
+  const addr = (data as { address?: Record<string, unknown> }).address;
+  if (!addr || typeof addr !== 'object') return null;
+  const pick = (...keys: string[]) => {
+    for (const k of keys) {
+      const v = addr[k];
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return '';
+  };
+  const top = pick('province', 'state', 'city');
+  const mid = pick('borough', 'county', 'city_district', 'municipality');
+  const road = pick('road');
+  const house = pick('house_number');
+  const detail = road ? [road, house].filter(Boolean).join(' ') : pick('suburb', 'town', 'village', 'neighbourhood', 'quarter');
+  const parts: string[] = [];
+  for (const p of [top, mid, detail]) {
+    if (p && !parts.includes(p)) parts.push(p);
+  }
+  const label = parts.join(' ').trim();
+  return label && label.length <= 500 ? label : null;
+}
+
+export async function lookupNominatimAddress(latitude: number, longitude: number): Promise<AddressMatch | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(latitude)}&lon=${encodeURIComponent(longitude)}&accept-language=ko&addressdetails=1`;
+    const response = await fetch(url, {
+      headers: { 'User-Agent': 'Flowad/1.0 (https://ravirgo.com/flowad/)', Accept: 'application/json' },
+      redirect: 'manual',
+      signal: controller.signal
+    });
+    if (!response.ok) return null;
+    const data: unknown = await response.json().catch(() => null);
+    const label = formatNominatimKoreanAddress(data);
+    return label ? { label, type: 'NEARBY_ADDRESS', source: 'OSM_NOMINATIM' } : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const nearbyOffsets: ReadonlyArray<[number, number]> = [
+  [0.00045, 0],
+  [-0.00045, 0],
+  [0, 0.00056],
+  [0, -0.00056]
+];
+
+export async function lookupBestKoreanAddress(key: string, latitude: number, longitude: number): Promise<AddressMatch | null> {
+  const exact = await lookupJusoAddress(key, latitude, longitude);
+  if (exact) return { label: exact.label, type: 'ROAD_ADDRESS', source: 'JUSO_MAP' };
+  const nearby = await Promise.all(
+    nearbyOffsets.map(([dLat, dLon]) =>
+      lookupJusoAddress(key, latitude + dLat, longitude + dLon).catch(() => null)
+    )
+  );
+  const found = nearby.find(Boolean);
+  if (found) return { label: found.label, type: 'NEARBY_ADDRESS', source: 'JUSO_MAP' };
+  return lookupNominatimAddress(latitude, longitude);
+}

@@ -5,7 +5,7 @@ import {googlePlaceReference} from './google-place-mapping';
 import {assessGooglePlace} from './google-place-mapping';
 import type {GooglePlaceReference} from './types';
 const snapshot = z.object({ version: z.literal(1), expiresAt: z.number().int(), courseId: z.string(), route: z.object({
-  status: z.string(), points: z.array(coordinate.extend({ order: z.number().int(), type: z.string(), name: z.string(), source: z.string(), verification: z.string(), originalSnapDistanceMeters: z.number().nullable(),googlePlace:googlePlaceReference.optional(),googlePlaceMappingIssue:z.literal('GOOGLE_PLACE_IDENTITY_UNVERIFIED').optional(),poiId:z.string().max(150).optional(),region:z.string().max(100).optional(),poiLocation:coordinate.optional() })).min(2).max(17),
+  status: z.string(), points: z.array(coordinate.extend({ order: z.number().int(), type: z.string(), name: z.string(), source: z.string(), verification: z.string(), originalSnapDistanceMeters: z.number().nullable(),googlePlace:googlePlaceReference.optional(),googlePlaceMappingIssue:z.literal('GOOGLE_PLACE_IDENTITY_UNVERIFIED').optional(),poiId:z.string().max(150).optional(),region:z.string().max(100).optional(),poiLocation:coordinate.optional(),roadAddress:z.string().max(300).optional() })).min(2).max(17),
   roadSummary:z.object({generatedAt:z.string(),legs:z.array(z.object({fromOrder:z.number().int(),toOrder:z.number().int(),distanceKm:z.number().positive(),durationSeconds:z.number().int().positive(),geometry:z.null()})).min(1).max(16)}).optional()
 }) });
 const ticketLifetime=300;

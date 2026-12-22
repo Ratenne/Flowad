@@ -50,6 +50,7 @@ export interface Env {
   OSRM_BATCH_URL?: string;
   OSRM_BATCH_TOKEN?: string;
   JUSO_MAP_API_KEY?: string;
+  KAKAO_REST_API_KEY?: string;
   NAVER_MAP_KEY_ID?: string;
   NAVER_MAP_KEY_PARAMETER?: string;
   NAVER_MAP_GEOCODING_ENABLED?: string;
@@ -67,7 +68,7 @@ export interface GooglePlaceReference {
 export interface Point extends Coordinate {
   googlePlace?:GooglePlaceReference;
   googlePlaceMappingIssue?:'GOOGLE_PLACE_IDENTITY_UNVERIFIED';
-  poiId?:string;region?:string;poiLocation?:Coordinate;
+  poiId?:string;region?:string;poiLocation?:Coordinate;roadAddress?:string;
   order: number; type: string; name: string; source: string;
   verification: string; originalSnapDistanceMeters: number | null;
 }
@@ -80,7 +81,7 @@ export interface Route {
 export interface Stop extends Coordinate {
   order: number; kind: string; name: string; navigationText: string;
   googlePlace?:GooglePlaceReference;googlePlaceMappingIssue?:'GOOGLE_PLACE_IDENTITY_UNVERIFIED';
-  roadAddress?:string|null; addressSource?:'JUSO_MAP'|'NONE'; plannedMethod?:'C03_ADDRESS'|'C01_GPS';
+  roadAddress?:string|null; addressSource?:'JUSO_MAP'|'KAKAO_LOCAL'|'USER_SELECTED'|'NONE'; plannedMethod?:'C03_ADDRESS'|'C01_GPS';
 }
 export interface RelayLastResult {
   order: number;

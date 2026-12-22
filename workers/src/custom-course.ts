@@ -7,6 +7,7 @@ import { issueCourseCredentials } from './tickets';
 import { battery } from './recommendations';
 import { discoveryPolicy } from './dynamic-recommendations';
 import { searchManualPlaces } from './google-places';
+import { searchKakaoLocal } from './kakao-local';
 
 const searchInput = z.object({
   query: z.string().trim().min(2).max(150),
@@ -39,7 +40,7 @@ type SearchResultItem = {
   address: string;
   latitude: number;
   longitude: number;
-  source: 'GOOGLE_PLACES' | 'OSM_POI';
+  source: 'KAKAO_ADDRESS' | 'KAKAO_KEYWORD' | 'GOOGLE_PLACES' | 'OSM_POI';
 };
 
 async function searchD1Pois(env: Env, query: string, limit = 6): Promise<SearchResultItem[]> {
@@ -101,12 +102,29 @@ export function mountCustomCourseApi(app: Hono<Bindings>) {
       : undefined;
     const providers: string[] = [];
     const merged: SearchResultItem[] = [];
-    if (c.env.GOOGLE_PLACES_KEY) {
+    const appendUnique = (items: SearchResultItem[]) => {
+      for (const item of items) {
+        const duplicate = merged.some(existing =>
+          existing.name.replace(/\s+/g, '') === item.name.replace(/\s+/g, '') &&
+          distance(existing.latitude, existing.longitude, item.latitude, item.longitude) <= 0.15
+        );
+        if (!duplicate) merged.push(item);
+      }
+    };
+    const kakaoKey = c.env.KAKAO_REST_API_KEY?.trim();
+    if (kakaoKey) {
+      const kakaoResults = await searchKakaoLocal(input.query, kakaoKey, bias).catch(() => []);
+      if (kakaoResults.length) {
+        providers.push('KAKAO_LOCAL');
+        appendUnique(kakaoResults);
+      }
+    }
+    if (merged.length < 3 && c.env.GOOGLE_PLACES_KEY) {
       try {
         const googleResults = await searchManualPlaces(input.query, c.env, bias);
         if (googleResults.length) {
           providers.push('GOOGLE_PLACES');
-          merged.push(...googleResults);
+          appendUnique(googleResults);
         }
       } catch {
         // Gracefully fall back to D1 POI search if Google fails or hits quota.
@@ -116,13 +134,7 @@ export function mountCustomCourseApi(app: Hono<Bindings>) {
       const poiResults = await searchD1Pois(c.env, input.query, 6);
       if (poiResults.length) {
         providers.push('OSM_POI');
-        for (const item of poiResults) {
-          const duplicate = merged.some(existing =>
-            existing.name.replace(/\s+/g, '') === item.name.replace(/\s+/g, '') &&
-            distance(existing.latitude, existing.longitude, item.latitude, item.longitude) <= 0.15
-          );
-          if (!duplicate) merged.push(item);
-        }
+        appendUnique(poiResults);
       }
     }
     return c.json({ results: merged.slice(0, 8), providers });
@@ -136,7 +148,8 @@ export function mountCustomCourseApi(app: Hono<Bindings>) {
       ...point(idx + 1, idx === input.stops.length - 1 ? 'DESTINATION' : 'SCENIC_WAYPOINT', s.name, s.latitude, s.longitude),
       source: s.placeId ? 'GOOGLE_PLACES' : 'USER_INPUT',
       verification: 'UNVERIFIED_ACCESS',
-      ...(s.placeId ? { poiId: s.placeId } : {})
+      ...(s.placeId ? { poiId: s.placeId } : {}),
+      ...(s.address?.trim() ? { roadAddress: s.address.trim() } : {})
     }));
     const routePoints: Point[] = [originPoint, ...stopPoints];
     if (roundTrip) {

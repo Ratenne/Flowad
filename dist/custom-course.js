@@ -68,7 +68,8 @@ export function initCustomCourseModal({
       return;
     }
     resultsEl.innerHTML = searchResults.map((item, idx) => {
-      const badge = item.source === 'GOOGLE_PLACES' ? 'Google' : 'OSM';
+      const badgeMap = { KAKAO_ADDRESS: '카카오 주소', KAKAO_KEYWORD: '카카오 장소', GOOGLE_PLACES: 'Google', OSM_POI: 'OSM' };
+      const badge = badgeMap[item.source] || 'OSM';
       const sub = [item.address, badge].filter(Boolean).join(' · ');
       return `<button type="button" class="button-secondary" data-place-add="${idx}" style="text-align:left"><strong>${safe(item.name)}</strong><br><small>${safe(sub)}</small></button>`;
     }).join('');

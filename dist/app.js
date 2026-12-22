@@ -1237,6 +1237,11 @@ async function verifyRoad(r,output){
   return null;
  }finally{clearTimeout(timer);}
 }
+function isCustomAddressCourse(course){
+ if(!course?.id?.startsWith('dyn-custom-')||!course.navigationTicket)return false;
+ const targets=(course.route?.points??[]).filter(p=>p.type==='SCENIC_WAYPOINT'||p.type==='DESTINATION');
+ return targets.length>0&&targets.every(p=>typeof p.roadAddress==='string'&&p.roadAddress.trim().length>0);
+}
 async function verifiedRoadTicket(course,output){
  if(!course)throw Error('INVALID_TICKET');
  const block=transferWeatherBlock(course);
@@ -1707,7 +1712,12 @@ $('#detailDialog').addEventListener('click',async e=>{
    stopRelayTracking();
    navigationPlan=null;navigationOrigin=null;
    const course=routeForDetail(preview.dataset.teslaMultiPreview),explicitStrategy=preview.dataset.strategy;
-   const ticket=await verifiedRoadTicket(course,output);
+   let ticket=await verifiedRoadTicket(course,output);
+   if(!ticket&&origin===state.location&&routeForDetail(course.id)===course&&isCustomAddressCourse(course)&&transferWeatherBlock(course)!=='WEATHER_UNSAFE'){
+    ticket=course.navigationTicket;
+    const roadOutput=$('#roadVerificationResult');
+    if(roadOutput)roadOutput.innerHTML='<p>일부 지점이 차량 도로와 떨어져 있어 도로 연결 검증을 건너뛰고, 확인된 주소로 차량 전송을 준비합니다.</p>';
+   }
    if(!ticket||origin!==state.location||routeForDetail(course.id)!==course)return;
    output.textContent='검증된 전체 방문 순서를 준비하고 있어요…';
    const result=await teslaPost('navigation/multi/preview',{ticket,...(explicitStrategy?{strategy:explicitStrategy}:{})});

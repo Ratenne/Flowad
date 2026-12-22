@@ -80,13 +80,27 @@ export function orderedNavigationStops(points:Point[]):Stop[]{
  // Repeated visits are intentional; never deduplicate coordinates or names.
  return points.slice(1).map(p=>({order:p.order,kind:p.type,name:p.name,latitude:p.latitude,longitude:p.longitude,navigationText:`${p.latitude},${p.longitude}`,...(p.googlePlace?{googlePlace:p.googlePlace}:{}),...(p.googlePlaceMappingIssue?{googlePlaceMappingIssue:p.googlePlaceMappingIssue}:{}),...(p.roadAddress?{roadAddress:p.roadAddress}:{})}));
 }
-export async function verifiedNavigationItinerary(ticket:string,env:Env){
+export function hasValidCustomAddresses(courseId:string,stops:ReadonlyArray<Stop>):boolean{
+ if(!courseId.startsWith('dyn-custom-')||!stops.length)return false;
+ const targets=stops.filter(s=>s.kind!=='RETURN');
+ return targets.length>0&&targets.every(s=>typeof s.roadAddress==='string'&&s.roadAddress.trim().length>0);
+}
+export async function verifiedNavigationItinerary(ticket:string,env:Env,options?:{allowCustomAddressFallback?:boolean}){
  const saved=await resolve(ticket,env.NAVIGATION_TICKET_SECRET),r=saved.route,summary=r.roadSummary;
- if(r.status!=='ROAD_ROUTED'||!summary)throw new Failure('ROAD_VERIFICATION_REQUIRED');
- const stops=orderedNavigationStops(r.points);
- if(summary.legs.length!==stops.length||summary.legs.some((l,i)=>l.fromOrder!==i||l.toOrder!==i+1))throw new Failure('INVALID_TICKET');
- return {courseId:saved.courseId,expiresAt:saved.expiresAt,origin:r.points[0],stops,
-  roundTrip:stops.at(-1)!.kind==='RETURN',itineraryHash:await hash(JSON.stringify([r.points,summary]))};
+ if(r.status==='ROAD_ROUTED'&&summary){
+  const stops=orderedNavigationStops(r.points);
+  if(summary.legs.length!==stops.length||summary.legs.some((l,i)=>l.fromOrder!==i||l.toOrder!==i+1))throw new Failure('INVALID_TICKET');
+  return {courseId:saved.courseId,expiresAt:saved.expiresAt,origin:r.points[0],stops,
+   roundTrip:stops.at(-1)!.kind==='RETURN',itineraryHash:await hash(JSON.stringify([r.points,summary])),roadVerified:true};
+ }
+ if(options?.allowCustomAddressFallback===true&&r.status==='ESTIMATED_NOT_ROAD_ROUTED'){
+  const stops=orderedNavigationStops(r.points);
+  if(hasValidCustomAddresses(saved.courseId,stops)&&isKoreaItinerary(stops)){
+   return {courseId:saved.courseId,expiresAt:saved.expiresAt,origin:r.points[0],stops,
+    roundTrip:stops.at(-1)!.kind==='RETURN',itineraryHash:await hash(JSON.stringify([r.points,'CUSTOM_ADDRESS_ONLY'])),roadVerified:false};
+  }
+ }
+ throw new Failure('ROAD_VERIFICATION_REQUIRED');
 }
 export interface NavigationCommandAdapter {
  strategy:NavigationStrategy;

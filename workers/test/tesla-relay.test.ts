@@ -114,3 +114,35 @@ it('checks drive_state after 4s only when verifyRoute is true and restores via r
     expect(oldStatus.status).toBe(404);
   }finally{vi.useRealTimers();}
 });
+
+it('allows custom KR_RELAY courses with valid roadAddress even when ESTIMATED_NOT_ROAD_ROUTED, while rejecting missing roadAddress',async()=>{
+  const env=envConfig({JUSO_MAP_API_KEY:undefined});
+  const a=await authenticated({},env);
+
+  const origin=point(0,'ORIGIN','출발',35.8714,128.6014);
+  const stopWithAddr={...point(1,'DESTINATION','대구광역시 수성구 팔현길 88-23',35.86876,128.671923),roadAddress:'대구광역시 수성구 팔현길 88-23'};
+  const estWithAddr=await issue('dyn-custom-offroad-ok',finish([origin,stopWithAddr],{legs:[{fromOrder:0,toOrder:1,distanceKm:6.5,durationSeconds:600,geometry:null}],status:'ESTIMATED_NOT_ROAD_ROUTED',provider:'GEOGRAPHIC_ESTIMATE',geometryStatus:'NOT_AVAILABLE'},0,'UNAVAILABLE',[]),env.NAVIGATION_TICKET_SECRET);
+
+  const okPreviewRes=await a.post('navigation/multi/preview',{ticket:estWithAddr});
+  expect(okPreviewRes.status).toBe(200);
+  const okPreview=await okPreviewRes.json() as {planId:string;strategy:string;roadVerified:boolean;stops:Array<{plannedMethod:string;roadAddress:string}>};
+  expect(okPreview).toMatchObject({strategy:'KR_RELAY',roadVerified:false});
+  expect(okPreview.stops[0]).toMatchObject({plannedMethod:'C03_ADDRESS',roadAddress:'대구광역시 수성구 팔현길 88-23'});
+
+  let sentUrl='';
+  external(url=>{
+    sentUrl=url;
+    if(url.endsWith('/command/navigation_request'))return json({response:{result:true}});
+    throw Error('Unexpected url: '+url);
+  });
+  const sendRes=await a.post('navigation/relay/send',{planId:okPreview.planId,order:1});
+  expect(sendRes.status).toBe(200);
+  expect(await sendRes.json()).toMatchObject({order:1,method:'C03_ADDRESS',roadAddress:'대구광역시 수성구 팔현길 88-23',nextOrder:null});
+  expect(sentUrl).toContain('/command/navigation_request');
+
+  const stopNoAddr=point(1,'DESTINATION','주소 없음',35.86876,128.671923);
+  const estNoAddr=await issue('dyn-custom-offroad-missing',finish([origin,stopNoAddr],{legs:[{fromOrder:0,toOrder:1,distanceKm:6.5,durationSeconds:600,geometry:null}],status:'ESTIMATED_NOT_ROAD_ROUTED',provider:'GEOGRAPHIC_ESTIMATE',geometryStatus:'NOT_AVAILABLE'},0,'UNAVAILABLE',[]),env.NAVIGATION_TICKET_SECRET);
+  const badPreviewRes=await a.post('navigation/multi/preview',{ticket:estNoAddr});
+  expect(badPreviewRes.status).toBe(400);
+  expect(await badPreviewRes.json()).toMatchObject({error:'ROAD_VERIFICATION_REQUIRED'});
+});

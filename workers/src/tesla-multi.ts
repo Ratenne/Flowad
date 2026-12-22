@@ -52,11 +52,12 @@ export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
   const s=authenticated(c);if(s.plan?.pending)return deps.outcome(s.plan);
   // A failed new request cannot leave an earlier, unsent plan usable.
   delete s.plan;
-  const input=previewInput.parse(await c.req.json()),trusted=await verifiedNavigationItinerary(input.ticket,c.env);
+  const input=previewInput.parse(await c.req.json()),trusted=await verifiedNavigationItinerary(input.ticket,c.env,{allowCustomAddressFallback:input.strategy!=='WAYPOINTS'&&input.strategy!=='GPS_ORDERED'});
   const strategy:'KR_RELAY'|'WAYPOINTS'|'GPS_ORDERED'=
    input.strategy==='WAYPOINTS'||input.strategy==='GPS_ORDERED'
     ?input.strategy
     :isKoreaItinerary(trusted.stops)?'KR_RELAY':'WAYPOINTS';
+  if(strategy!=='KR_RELAY'&&!trusted.roadVerified)throw new Failure('ROAD_VERIFICATION_REQUIRED');
   if(strategy==='KR_RELAY'){
    const kakaoKey=c.env.KAKAO_REST_API_KEY?.trim();
    const jusoKey=c.env.JUSO_MAP_API_KEY?.trim();
@@ -78,11 +79,11 @@ export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
    }));
    const relay={currentOrder:0,sentOrders:[] as number[],completedOrders:[] as number[]};
    const p:Plan={id:crypto.randomUUID(),mode:'MULTI_STOP',vehicle:deps.selected(s),expires:now()+relayLifetimeSeconds,
-    stops,attempted:0,status:'NOT_SENT',vehicleStatus:'VEHICLE_NOT_CONFIRMED',pending:false,roadVerified:true,
+    stops,attempted:0,status:'NOT_SENT',vehicleStatus:'VEHICLE_NOT_CONFIRMED',pending:false,roadVerified:trusted.roadVerified,
     multi:{strategy:'KR_RELAY',ticket:input.ticket,itineraryHash:trusted.itineraryHash,dryRunValidated:true,attemptedCommands:0,acceptedCommands:0,totalCommands:stops.length,relay}};
    s.plan=p;
    return {planId:p.id,mode:p.mode,status:'PREVIEW_READY',strategy:'KR_RELAY',origin:trusted.origin,stops:p.stops,roundTrip:trusted.roundTrip,
-    roadVerified:true,expiresInSeconds:p.expires-now(),commandStatus:'COMMAND_NOT_SENT',vehicleNavigationStatus:'VEHICLE_NAVIGATION_NOT_CONFIRMED',
+    roadVerified:trusted.roadVerified,expiresInSeconds:p.expires-now(),commandStatus:'COMMAND_NOT_SENT',vehicleNavigationStatus:'VEHICLE_NAVIGATION_NOT_CONFIRMED',
     relay,authorizationStatus:'SESSION_SCOPE_ONLY',capabilities:multiCapabilities(c.env,p.stops)};
   }
   const p:Plan={id:crypto.randomUUID(),mode:'MULTI_STOP',vehicle:deps.selected(s),expires:Math.min(now()+300,trusted.expiresAt),

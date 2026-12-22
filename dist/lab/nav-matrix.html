@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Tesla 내비게이션 API 매트릭스 실험실 · Flowad Lab</title>
+  <link rel="stylesheet" href="./nav-matrix.css">
+</head>
+<body>
+<main class="lab-shell">
+  <header class="lab-header">
+    <div class="lab-header-top">
+      <a class="back-link" href="../">← Flowad</a>
+      <span class="lab-pill">LAB · ISOLATED · 12-CASE MATRIX</span>
+    </div>
+    <h1>Tesla 내비게이션 API 매트릭스 실험실</h1>
+    <p class="subtitle">한국 내수용 테슬라 차량에서 REST vs VCP 명령 및 페이로드 12종을 격리 테스트하고, 전송 3초 후 <code>drive_state</code> 변화를 자동 판독합니다.</p>
+    <p id="statusBar" class="status-bar" role="status">연결 및 차량 스냅샷 확인 중…</p>
+  </header>
+
+  <section id="authPanel" class="card" hidden>
+    <div class="card-head">
+      <h2>차량 연결 및 선택 (기존 OAuth 세션 사용)</h2>
+    </div>
+    <p id="authHint" class="muted">기존 프로덕션 Tesla 세션을 그대로 재사용합니다.</p>
+    <div class="toolbar">
+      <button id="btnAuthorize" type="button" hidden>Tesla 내비/위치 권한 연결</button>
+      <button id="btnLoadVehicles" type="button" hidden>차량 목록 조회</button>
+      <label id="vehicleSelectWrap" class="inline-field" hidden>
+        차량 선택
+        <select id="vehicleSelect"></select>
+      </label>
+      <button id="btnSelectVehicle" type="button" hidden>이 차량 선택</button>
+    </div>
+  </section>
+
+  <section id="snapshotPanel" class="card">
+    <div class="card-head">
+      <h2>1. 차량 환경 스냅샷</h2>
+      <div class="toolbar-compact">
+        <span id="proxyBadge" class="badge badge-neutral">VCP Proxy: 확인 중</span>
+        <button id="btnRefreshSnapshot" type="button" class="btn-secondary">스냅샷 새로고침</button>
+      </div>
+    </div>
+    <div class="snapshot-grid">
+      <div class="stat-box">
+        <span class="stat-label">차종 / 연식 / 공장</span>
+        <strong id="snapModel" class="stat-value">-</strong>
+        <span id="snapVin" class="stat-sub">-</span>
+      </div>
+      <div class="stat-box">
+        <span class="stat-label">펌웨어 버전 (firmware_version)</span>
+        <strong id="snapFirmware" class="stat-value mono">-</strong>
+        <span id="snapState" class="stat-sub">차량 상태: -</span>
+      </div>
+      <div class="stat-box">
+        <span class="stat-label">VCP 필수 여부 (vehicle_command_protocol_required)</span>
+        <strong id="snapVcp" class="stat-value">-</strong>
+        <span id="snapKeyPaired" class="stat-sub">가상키 페어링: -</span>
+      </div>
+      <div class="stat-box stat-box-wide">
+        <span class="stat-label">현재 내비게이션 상태 (drive_state)</span>
+        <strong id="snapDestination" class="stat-value">-</strong>
+        <span id="snapCoords" class="stat-sub mono">active_route_latitude / longitude: -</span>
+        <span id="snapMeta" class="stat-sub">-</span>
+      </div>
+    </div>
+    <p id="snapWarnings" class="warning-text" hidden></p>
+  </section>
+
+  <section id="configPanel" class="card">
+    <div class="card-head">
+      <h2>2. 테스트 좌표 · Place ID · 옵션 설정</h2>
+      <div class="toolbar-compact">
+        <button id="btnResolvePlaces" type="button" class="btn-secondary" hidden>Google Place ID 자동 조회</button>
+        <button id="btnResetDefaults" type="button" class="btn-secondary">기본값 복원</button>
+      </div>
+    </div>
+    <div class="stops-grid">
+      <div class="stop-card">
+        <h3>경유1 (서울역)</h3>
+        <div class="field-row">
+          <label>위도 <input id="stop1Lat" type="number" step="0.000001" value="37.554599"></label>
+          <label>경도 <input id="stop1Lon" type="number" step="0.000001" value="126.971647"></label>
+        </div>
+        <label>Google Place ID (ID1) <input id="stop1PlaceId" type="text" class="mono" value="ChIJW3vRz_yifDURz3Ww8c78c8E" maxlength="512"></label>
+      </div>
+      <div class="stop-card">
+        <h3>경유2 (김포공항)</h3>
+        <div class="field-row">
+          <label>위도 <input id="stop2Lat" type="number" step="0.000001" value="37.558654"></label>
+          <label>경도 <input id="stop2Lon" type="number" step="0.000001" value="126.794473"></label>
+        </div>
+        <label>Google Place ID (ID2) <input id="stop2PlaceId" type="text" class="mono" value="ChIJ7VjS0FyleTURt4x6Zg4w5Y4" maxlength="512"></label>
+      </div>
+      <div class="stop-card">
+        <h3>최종 (인천국제공항)</h3>
+        <div class="field-row">
+          <label>위도 <input id="stop3Lat" type="number" step="0.000001" value="37.460191"></label>
+          <label>경도 <input id="stop3Lon" type="number" step="0.000001" value="126.440696"></label>
+        </div>
+        <label>Google Place ID (ID3) <input id="stop3PlaceId" type="text" class="mono" value="ChIJU9w12M6dfDURJ2aQ8v3w4c8" maxlength="512"></label>
+      </div>
+    </div>
+    <div class="extra-options-grid">
+      <label>
+        C03 도로명 주소
+        <input id="roadAddress" type="text" value="서울특별시 중구 한강대로 405" maxlength="300">
+      </label>
+      <label>
+        C09 시작 배터리 SOE (%)
+        <input id="startSoe" type="number" min="0" max="100" value="85">
+      </label>
+      <label>
+        C09 도착 배터리 SOE (%)
+        <input id="arrivalSoe" type="number" min="0" max="100" value="40">
+      </label>
+      <label>
+        C12 VCP 확장 필드 번호
+        <select id="c12FieldNumber">
+          <option value="106" selected>Field 106 (비공식 GPS Destination · float32)</option>
+          <option value="53">Field 53 (비공식 NavigationGpsRequest · double)</option>
+        </select>
+      </label>
+    </div>
+  </section>
+
+  <section id="matrixPanel" class="card">
+    <div class="card-head">
+      <div>
+        <h2>3. 전체 경우의 수 12종 매트릭스 실행기</h2>
+        <p id="matrixProgress" class="muted">완료: 0 / 12 · 경로 변경 감지: 0건</p>
+      </div>
+      <div class="toolbar">
+        <button id="btnRunUnverified" type="button" class="btn-primary">미검증 케이스 순차 실행</button>
+        <button id="btnStopBatch" type="button" class="btn-danger" hidden>순차 실행 중지</button>
+        <button id="btnCopyReportMd" type="button" class="btn-accent">전체 결과 리포트 복사 (Markdown)</button>
+        <button id="btnCopyReportJson" type="button" class="btn-secondary">JSON 복사</button>
+        <button id="btnClearResults" type="button" class="btn-secondary">결과 초기화</button>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table class="matrix-table">
+        <thead>
+          <tr>
+            <th class="col-case">케이스 / 페이로드</th>
+            <th class="col-action">실행</th>
+            <th class="col-http">HTTP 상태</th>
+            <th class="col-vcp">VCP 내부 상태</th>
+            <th class="col-drive">drive_state 자동 감지</th>
+            <th class="col-memo">실차 화면 메모</th>
+          </tr>
+        </thead>
+        <tbody id="matrixBody"></tbody>
+      </table>
+    </div>
+
+    <details id="reportDetails" class="report-details">
+      <summary>생성된 전체 결과 리포트 미리보기 (Markdown / JSON)</summary>
+      <div class="report-tabs">
+        <button id="btnPreviewMd" type="button" class="btn-secondary">Markdown 보기</button>
+        <button id="btnPreviewJson" type="button" class="btn-secondary">JSON 보기</button>
+      </div>
+      <textarea id="reportOutput" class="mono report-textarea" rows="12" readonly></textarea>
+    </details>
+  </section>
+</main>
+<script type="module" src="./nav-matrix.js"></script>
+</body>
+</html>

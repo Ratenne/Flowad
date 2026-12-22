@@ -207,3 +207,73 @@ func TestSignedFleetConnectorSendsActionOnce(t *testing.T) {
 		t.Fatal(res)
 	}
 }
+
+func TestVCPDiagnosticsAndExtendedBindings(t *testing.T) {
+	// Verify operationStatus and messageFault decoding from RoutableMessage
+	rawReply, err := proto.Marshal(&universal.RoutableMessage{
+		SignedMessageStatus: &universal.MessageStatus{
+			OperationStatus:    universal.OperationStatus_E_OPERATIONSTATUS_ERROR,
+			SignedMessageFault: universal.MessageFault_E_MESSAGEFAULT_ERROR_BAD_PARAMETER,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diag vcpDiagnostics
+	diag.response(rawReply)
+	if diag.OperationStatus != "OPERATIONSTATUS_ERROR" || diag.MessageFault != "MESSAGEFAULT_ERROR_BAD_PARAMETER" || diag.ResponseFault != int32(universal.MessageFault_E_MESSAGEFAULT_ERROR_BAD_PARAMETER) {
+		t.Fatalf("unexpected diagnostics: %+v", diag)
+	}
+
+	// Verify trip_plan_options parsing
+	tripReq, isExt, err := parseExtendedWaypointRequest([]byte(`{"waypoints":"`+sampleOrder+`","trip_plan_options":{"destination_start_soe":85,"destination_arrival_soe":40}}`), true)
+	if err != nil || !isExt || tripReq.TripPlanOptions == nil || tripReq.TripPlanOptions.DestinationStartSoe != 85 || tripReq.TripPlanOptions.DestinationArrivalSoe != 40 {
+		t.Fatalf("unexpected trip plan parse: %+v, ext=%v, err=%v", tripReq, isExt, err)
+	}
+	if _, _, err := parseExtendedWaypointRequest([]byte(`{"waypoints":"`+sampleOrder+`","trip_plan_options":{"destination_start_soe":120,"destination_arrival_soe":40}}`), true); err == nil {
+		t.Fatal("expected out-of-range SOE to fail")
+	}
+
+	// Verify GPS extension parsing & protobuf encoding for fields 106 and 53
+	for _, fieldNum := range []int32{106, 53} {
+		body := fmt.Sprintf(`{"waypoints":"37.554599,126.971647","format":"VCP_GPS_EXT","gps_extension":{"field_number":%d,"lat":37.554599,"lon":126.971647,"order":0}}`, fieldNum)
+		gpsReq, extFlag, parseErr := parseExtendedWaypointRequest([]byte(body), true)
+		if parseErr != nil || !extFlag || gpsReq.GPSExtension == nil || gpsReq.GPSExtension.FieldNumber != fieldNum {
+			t.Fatalf("unexpected gps extension parse for field %d: %+v, err=%v", fieldNum, gpsReq, parseErr)
+		}
+		wireBytes, encErr := buildGPSExtensionAction(*gpsReq.GPSExtension)
+		if encErr != nil || len(wireBytes) == 0 {
+			t.Fatalf("failed to encode field %d: %v", fieldNum, encErr)
+		}
+		var action carserver.Action
+		if err := proto.Unmarshal(wireBytes, &action); err != nil {
+			t.Fatalf("encoded action for field %d is not valid protobuf: %v", fieldNum, err)
+		}
+		if action.GetVehicleAction() == nil {
+			t.Fatalf("missing VehicleAction wrapper for field %d", fieldNum)
+		}
+	}
+	if _, _, err := parseExtendedWaypointRequest([]byte(`{"waypoints":"37.55,126.97","format":"VCP_GPS_EXT","gps_extension":{"field_number":99,"lat":37.55,"lon":126.97}}`), true); err == nil {
+		t.Fatal("expected unsupported field number 99 to fail")
+	}
+
+	// Verify service routes extended requests to sendExtended without breaking standard send
+	s := testSigner()
+	extCalled := 0
+	s.send = func(_ context.Context, _, _, _ string) result {
+		t.Fatal("standard send should not be called for extended request")
+		return result{}
+	}
+	s.sendExtended = func(_ context.Context, vin, bearer string, req vcpCommandRequest) result {
+		extCalled++
+		if vin != sampleVIN || bearer != "Bearer mock-oauth" || req.TripPlanOptions == nil || req.TripPlanOptions.DestinationStartSoe != 85 {
+			t.Fatalf("unexpected extended args: %+v", req)
+		}
+		return result{SignedCommandAttempted: true, Response: &commandResponse{Result: true}, VCPDiagnostics: &vcpDiagnostics{OperationStatus: "OPERATIONSTATUS_OK", MessageFault: "MESSAGEFAULT_ERROR_NONE"}}
+	}
+	extBody := `{"waypoints":"` + sampleOrder + `","trip_plan_options":{"destination_start_soe":85,"destination_arrival_soe":40}}`
+	w := serve(s, testRequest(s, "POST", samplePath, extBody, strings.Repeat("e", 43), s.instance))
+	if w.Code != 200 || extCalled != 1 || !strings.Contains(w.Body.String(), "OPERATIONSTATUS_OK") {
+		t.Fatalf("unexpected extended response: code=%d body=%s", w.Code, w.Body.String())
+	}
+}

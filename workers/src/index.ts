@@ -9,6 +9,7 @@ import { locations } from './location';
 import {cleanupGooglePlaces} from './google-places';
 import {keepaliveCron,runRoadKeepalive} from './road-keepalive';
 import {waypointsActions} from './tesla-waypoints-trial';
+import {navMatrix} from './lab/navMatrix';
 const methods:Record<string,'GET'|'POST'>={
   ...recommendationMethods,'/api/charging/recommendations':'POST',
   '/api/location/address':'POST','/api/location/map-config':'GET',
@@ -18,7 +19,7 @@ const methods:Record<string,'GET'|'POST'>={
 };
 export const app=createApiApp(methods);
 mountRecommendationApi(app);
-app.route('/api/tesla',tesla);app.route('/api/charging',charging);app.route('/api/location',locations);
+app.route('/api/tesla',tesla);app.route('/api/charging',charging);app.route('/api/location',locations);app.route('/api/lab/nav-matrix',navMatrix);
 export default {
   async fetch(request:Request,env:Env,ctx:ExecutionContext){
     const u=new URL(request.url),prefix=env.API_PREFIX??'';

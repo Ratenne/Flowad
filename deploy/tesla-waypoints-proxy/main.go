@@ -60,8 +60,9 @@ type service struct {
 	key         []byte
 	instance    string
 	keyStatus   string
-	send        sender
-	python      map[string]sender
+	send         sender
+	sendExtended extendedSender
+	python       map[string]sender
 	mu          sync.Mutex
 	nonces      map[string]time.Time
 	slots       chan struct{}
@@ -201,9 +202,14 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.write(w, 403, result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"})
 		return
 	}
-	wire, err := parseWaypointRequest(body, s.config.ExpectedProxyBuild != s.config.ExpectedPythonBuild || s.config.ExpectedPythonBuild == "")
+	direct := s.config.ExpectedProxyBuild != s.config.ExpectedPythonBuild || s.config.ExpectedPythonBuild == ""
+	cmdReq, isExtended, err := parseExtendedWaypointRequest(body, direct)
 	if err != nil || !strings.HasPrefix(bearer, "Bearer ") || len(bearer) <= 7 || len(bearer) > 8192 {
 		s.write(w, 400, result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"})
+		return
+	}
+	if isExtended && s.sendExtended == nil {
+		s.write(w, 400, result{Error: "PROXY_COMMAND_UNSUPPORTED", FailureStage: "PROXY"})
 		return
 	}
 	select {
@@ -219,9 +225,55 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(timeout)*time.Millisecond)
 	defer cancel()
-	s.write(w, 200, send(ctx, parts[1], bearer, wire))
+	if isExtended {
+		s.write(w, 200, s.sendExtended(ctx, parts[1], bearer, cmdReq))
+		return
+	}
+	s.write(w, 200, send(ctx, parts[1], bearer, cmdReq.Waypoints))
 }
 func parseWaypoints(body []byte) (string, error) { return parseWaypointRequest(body, false) }
+func parseExtendedWaypointRequest(body []byte, direct bool) (vcpCommandRequest, bool, error) {
+	var input struct {
+		Waypoints       string           `json:"waypoints"`
+		Format          string           `json:"format,omitempty"`
+		TripPlanOptions *tripPlanOptions `json:"trip_plan_options,omitempty"`
+		GPSExtension    *gpsExtension    `json:"gps_extension,omitempty"`
+	}
+	d := json.NewDecoder(strings.NewReader(string(body)))
+	d.DisallowUnknownFields()
+	if d.Decode(&input) != nil || d.Decode(&struct{}{}) != io.EOF {
+		return vcpCommandRequest{}, false, errors.New("invalid JSON")
+	}
+	if input.GPSExtension != nil {
+		if !direct || input.Format != "VCP_GPS_EXT" {
+			return vcpCommandRequest{}, false, errors.New("unsupported gps extension")
+		}
+		ext := input.GPSExtension
+		if (ext.FieldNumber != 53 && ext.FieldNumber != 106) || ext.Lat < -90 || ext.Lat > 90 || ext.Lon < -180 || ext.Lon > 180 || ext.Order < 0 || ext.Order > 2 {
+			return vcpCommandRequest{}, false, errors.New("invalid gps extension")
+		}
+		return vcpCommandRequest{Waypoints: input.Waypoints, GPSExtension: ext}, true, nil
+	}
+	if input.TripPlanOptions != nil {
+		if !direct {
+			return vcpCommandRequest{}, false, errors.New("unsupported trip plan options")
+		}
+		opts := input.TripPlanOptions
+		if opts.DestinationStartSoe < 0 || opts.DestinationStartSoe > 100 || opts.DestinationArrivalSoe < 0 || opts.DestinationArrivalSoe > 100 {
+			return vcpCommandRequest{}, false, errors.New("invalid trip plan options")
+		}
+		wire, err := validateWaypointsField(input.Waypoints, input.Format, direct)
+		if err != nil {
+			return vcpCommandRequest{}, false, err
+		}
+		return vcpCommandRequest{Waypoints: wire, TripPlanOptions: opts}, true, nil
+	}
+	wire, err := validateWaypointsField(input.Waypoints, input.Format, direct)
+	if err != nil {
+		return vcpCommandRequest{}, false, err
+	}
+	return vcpCommandRequest{Waypoints: wire}, false, nil
+}
 func parseWaypointRequest(body []byte, direct bool) (string, error) {
 	var input struct {
 		Waypoints string `json:"waypoints"`
@@ -232,16 +284,19 @@ func parseWaypointRequest(body []byte, direct bool) (string, error) {
 	if d.Decode(&input) != nil || d.Decode(&struct{}{}) != io.EOF {
 		return "", errors.New("invalid JSON")
 	}
-	if input.Format != "" {
-		switch input.Format {
+	return validateWaypointsField(input.Waypoints, input.Format, direct)
+}
+func validateWaypointsField(waypoints, format string, direct bool) (string, error) {
+	if format != "" {
+		switch format {
 		case "RAW_COORDINATES", "RAW_ADDRESS", "RAW_WAYPOINTS":
 			if direct {
-				return validateDirectWaypoints(input.Waypoints, input.Format)
+				return validateDirectWaypoints(waypoints, format)
 			}
 		}
 		return "", errors.New("unsupported waypoint format")
 	}
-	ids := strings.Split(input.Waypoints, ",")
+	ids := strings.Split(waypoints, ",")
 	if len(ids) < 1 || len(ids) > 16 {
 		return "", errors.New("invalid waypoint count")
 	}
@@ -250,7 +305,7 @@ func parseWaypointRequest(body []byte, direct bool) (string, error) {
 			return "", errors.New("invalid place ID")
 		}
 	}
-	return input.Waypoints, nil
+	return waypoints, nil
 }
 
 const simulatorKeyType = "FLOWAD SIMULATOR P256 PRIVATE KEY"
@@ -371,11 +426,13 @@ func main() {
 	s := &service{config: config, fingerprint: confirmedFingerprint, key: secret, instance: base64.RawURLEncoding.EncodeToString(randBytes()), keyStatus: status, nonces: make(map[string]time.Time), slots: make(chan struct{}, 2)}
 	if key != nil {
 		s.send = newVCPSender(key, config)
+		s.sendExtended = newVCPExtendedSender(key, config)
 		if len(os.Args) == 2 {
 			switch os.Args[1] {
 			case "reference":
 				s.config.ExpectedProxyBuild = config.ExpectedReferenceBuild
 				s.send = newReferenceSender(key, config)
+				s.sendExtended = nil
 			case "python":
 				s.config.ExpectedProxyBuild = config.ExpectedPythonBuild
 				s.config.ExpectedSDKCommit = config.ExpectedPythonSdkVersion
@@ -386,6 +443,7 @@ func main() {
 					s.python[version] = newPythonSender(variant, os.Getenv(keyName), version)
 				}
 				s.send = s.python["1.25.0"]
+				s.sendExtended = nil
 			}
 		}
 	}

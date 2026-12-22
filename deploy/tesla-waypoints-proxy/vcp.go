@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -13,8 +14,10 @@ import (
 	"github.com/teslamotors/vehicle-command/pkg/connector"
 	"github.com/teslamotors/vehicle-command/pkg/connector/inet"
 	"github.com/teslamotors/vehicle-command/pkg/protocol"
+	carserver "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/carserver"
 	universal "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/universalmessage"
 	"github.com/teslamotors/vehicle-command/pkg/vehicle"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -28,7 +31,31 @@ type vcpDiagnostics struct {
 	CommandBytes    int    `json:"commandBytes,omitempty"`
 	ResponseBytes   int    `json:"responseBytes"`
 	ResponseFault   int32  `json:"responseFault"`
+	OperationStatus string `json:"operationStatus,omitempty"`
+	MessageFault    string `json:"messageFault,omitempty"`
+	ActionStatus    string `json:"actionStatus,omitempty"`
+	ActionReason    string `json:"actionReason,omitempty"`
 }
+
+type tripPlanOptions struct {
+	DestinationStartSoe   int32 `json:"destination_start_soe"`
+	DestinationArrivalSoe int32 `json:"destination_arrival_soe"`
+}
+
+type gpsExtension struct {
+	FieldNumber int32   `json:"field_number"`
+	Lat         float64 `json:"lat"`
+	Lon         float64 `json:"lon"`
+	Order       int32   `json:"order,omitempty"`
+}
+
+type vcpCommandRequest struct {
+	Waypoints       string
+	TripPlanOptions *tripPlanOptions
+	GPSExtension    *gpsExtension
+}
+
+type extendedSender func(context.Context, string, string, vcpCommandRequest) result
 
 func (d *vcpDiagnostics) request(m *universal.RoutableMessage) {
 	if m.GetSessionInfoRequest() != nil {
@@ -46,7 +73,10 @@ func (d *vcpDiagnostics) response(payload []byte) {
 	var m universal.RoutableMessage
 	if proto.Unmarshal(payload, &m) == nil {
 		d.ResponseBytes = len(payload)
-		d.ResponseFault = int32(m.GetSignedMessageStatus().GetSignedMessageFault())
+		status := m.GetSignedMessageStatus()
+		d.ResponseFault = int32(status.GetSignedMessageFault())
+		d.OperationStatus = status.GetOperationStatus().String()
+		d.MessageFault = status.GetSignedMessageFault().String()
 	}
 }
 
@@ -166,8 +196,106 @@ func newVCPSender(key protocol.ECDHPrivateKey, config configuration) sender {
 		}
 		err = car.NavigateToWaypoints(ctx, waypoints)
 		if err != nil {
+			var nominal *protocol.NominalError
+			if errors.As(err, &nominal) {
+				diagnostics.ActionStatus = carserver.OperationStatus_E_OPERATIONSTATUS_ERROR.String()
+				diagnostics.ActionReason = nominal.Error()
+			}
 			return normalized(err, conn.attempted.Load(), int(conn.status.Load()), "TESLA_COMMAND")
 		}
+		diagnostics.ActionStatus = carserver.OperationStatus_E_OPERATIONSTATUS_OK.String()
+		return result{SignedCommandAttempted: conn.attempted.Load(), TeslaHTTPStatus: int(conn.status.Load()), Response: &commandResponse{Result: true}}
+	}
+}
+
+func buildGPSExtensionAction(ext gpsExtension) ([]byte, error) {
+	if ext.FieldNumber != 53 && ext.FieldNumber != 106 {
+		return nil, errors.New("unsupported gps extension field")
+	}
+	var inner []byte
+	if ext.FieldNumber == 106 {
+		inner = protowire.AppendTag(inner, 1, protowire.Fixed32Type)
+		inner = protowire.AppendFixed32(inner, math.Float32bits(float32(ext.Lat)))
+		inner = protowire.AppendTag(inner, 2, protowire.Fixed32Type)
+		inner = protowire.AppendFixed32(inner, math.Float32bits(float32(ext.Lon)))
+	} else {
+		inner = protowire.AppendTag(inner, 1, protowire.Fixed64Type)
+		inner = protowire.AppendFixed64(inner, math.Float64bits(ext.Lat))
+		inner = protowire.AppendTag(inner, 2, protowire.Fixed64Type)
+		inner = protowire.AppendFixed64(inner, math.Float64bits(ext.Lon))
+	}
+	if ext.Order != 0 {
+		inner = protowire.AppendTag(inner, 3, protowire.VarintType)
+		inner = protowire.AppendVarint(inner, uint64(ext.Order))
+	}
+	var vehicleAction []byte
+	vehicleAction = protowire.AppendTag(vehicleAction, protowire.Number(ext.FieldNumber), protowire.BytesType)
+	vehicleAction = protowire.AppendBytes(vehicleAction, inner)
+
+	var action []byte
+	action = protowire.AppendTag(action, 2, protowire.BytesType)
+	action = protowire.AppendBytes(action, vehicleAction)
+	return action, nil
+}
+
+func newVCPExtendedSender(key protocol.ECDHPrivateKey, config configuration) extendedSender {
+	transport := &http.Transport{TLSHandshakeTimeout: time.Duration(config.TLSHandshakeTimeoutMs) * time.Millisecond, MaxIdleConnsPerHost: 2, IdleConnTimeout: 25 * time.Second}
+	client := &http.Client{Transport: transport, Timeout: time.Duration(config.VCPRequestTimeoutMs) * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return func(ctx context.Context, vin, bearer string, req vcpCommandRequest) (reply result) {
+		diagnostics := &vcpDiagnostics{}
+		defer func() { reply.VCPDiagnostics = diagnostics }()
+		conn := &fleetConnector{diagnostics: diagnostics, origin: config.FleetAPIOrigin, client: client, vin: vin, bearer: bearer, inbox: make(chan []byte, connector.BufferSize)}
+		car, err := vehicle.NewVehicle(conn, key, nil)
+		if err != nil {
+			return result{Error: "PROXY_KEY_INVALID", FailureStage: "PROXY"}
+		}
+		defer car.Disconnect()
+		if err = car.Connect(ctx); err == nil {
+			err = car.StartSession(ctx, []universal.Domain{universal.Domain_DOMAIN_INFOTAINMENT})
+		}
+		if err != nil {
+			return normalized(err, false, int(conn.status.Load()), "VCP_SESSION")
+		}
+		if req.GPSExtension != nil {
+			encoded, encErr := buildGPSExtensionAction(*req.GPSExtension)
+			if encErr != nil {
+				return result{Error: "PROXY_INVALID_REQUEST", FailureStage: "PROXY"}
+			}
+			responsePayload, sendErr := car.Send(ctx, universal.Domain_DOMAIN_INFOTAINMENT, encoded, connector.AuthMethodHMAC)
+			if sendErr != nil {
+				var nominal *protocol.NominalError
+				if errors.As(sendErr, &nominal) {
+					diagnostics.ActionStatus = carserver.OperationStatus_E_OPERATIONSTATUS_ERROR.String()
+					diagnostics.ActionReason = nominal.Error()
+				}
+				return normalized(sendErr, conn.attempted.Load(), int(conn.status.Load()), "TESLA_COMMAND")
+			}
+			var response carserver.Response
+			if proto.Unmarshal(responsePayload, &response) == nil {
+				status := response.GetActionStatus()
+				diagnostics.ActionStatus = status.GetResult().String()
+				diagnostics.ActionReason = status.GetResultReason().GetPlainText()
+				if status.GetResult() == carserver.OperationStatus_E_OPERATIONSTATUS_ERROR {
+					return result{Error: "COMMAND_REJECTED", FailureStage: "TESLA_COMMAND", TeslaHTTPStatus: int(conn.status.Load()), SignedCommandAttempted: conn.attempted.Load()}
+				}
+			}
+			return result{SignedCommandAttempted: conn.attempted.Load(), TeslaHTTPStatus: int(conn.status.Load()), Response: &commandResponse{Result: true}}
+		}
+		startSoe, arrivalSoe := int32(0), int32(0)
+		if req.TripPlanOptions != nil {
+			startSoe = req.TripPlanOptions.DestinationStartSoe
+			arrivalSoe = req.TripPlanOptions.DestinationArrivalSoe
+		}
+		err = car.NavigateToWaypointsWithOptions(ctx, req.Waypoints, startSoe, arrivalSoe)
+		if err != nil {
+			var nominal *protocol.NominalError
+			if errors.As(err, &nominal) {
+				diagnostics.ActionStatus = carserver.OperationStatus_E_OPERATIONSTATUS_ERROR.String()
+				diagnostics.ActionReason = nominal.Error()
+			}
+			return normalized(err, conn.attempted.Load(), int(conn.status.Load()), "TESLA_COMMAND")
+		}
+		diagnostics.ActionStatus = carserver.OperationStatus_E_OPERATIONSTATUS_OK.String()
 		return result{SignedCommandAttempted: conn.attempted.Load(), TeslaHTTPStatus: int(conn.status.Load()), Response: &commandResponse{Result: true}}
 	}
 }

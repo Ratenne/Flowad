@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import type {Env,Point,GooglePlaceReference,TrialPlace} from './types';
+import type {Coordinate,Env,Point,GooglePlaceReference,TrialPlace} from './types';
 import {assessGooglePlace,googlePlaceReference} from './google-place-mapping';
 import {coordinate,distance,Failure,hash,httpJson,nonce,now} from './utils';
 
@@ -13,11 +13,12 @@ export const placeId=z.string().min(10).max(512).regex(/^[A-Za-z0-9_-]+$/);
 function limit(value:string|undefined,fallback:number,maximum:number){const n=Number(value);return Number.isInteger(n)&&n>0?Math.min(n,maximum):fallback;}
 function periods(){const date=new Date((now()+9*3600)*1000).toISOString();return {day:date.slice(0,10),month:date.slice(0,7)};}
 function nextDay(){return (Math.floor((now()+9*3600)/86400)+1)*86400-9*3600;}
-type PlacesSku='SEARCH_IDS'|'DETAILS_LOCATION'|'TRIAL_SEARCH_PRO'|'TRIAL_DETAILS_PRO';
+type PlacesSku='SEARCH_IDS'|'DETAILS_LOCATION'|'TRIAL_SEARCH_PRO'|'TRIAL_DETAILS_PRO'|'MANUAL_SEARCH';
 async function reserve(env:Env,sku:PlacesSku){
  const p=periods();
  const [daily,monthly]=sku==='SEARCH_IDS'?[limit(env.GOOGLE_PLACES_SEARCH_DAILY_LIMIT,20,100),googlePlacesPolicy.searchMonthly]:
-  sku==='DETAILS_LOCATION'?[limit(env.GOOGLE_PLACES_DETAILS_DAILY_LIMIT,60,300),googlePlacesPolicy.detailsMonthly]:[10,300];
+  sku==='DETAILS_LOCATION'?[limit(env.GOOGLE_PLACES_DETAILS_DAILY_LIMIT,60,300),googlePlacesPolicy.detailsMonthly]:
+  sku==='MANUAL_SEARCH'?[100,3000]:[10,300];
  for(const [period,cap] of [[p.day,daily],[p.month,monthly]] as const){
   const row=await env.DB.prepare('INSERT INTO google_places_usage(period,sku,count) VALUES(?,?,1) ON CONFLICT(period,sku) DO UPDATE SET count=count+1 WHERE count<? RETURNING count').bind(period,sku,cap).first();
   if(!row)throw new Failure(period===p.day?'GOOGLE_PLACES_DAILY_LIMIT':'GOOGLE_PLACES_MONTHLY_LIMIT',429);
@@ -56,6 +57,22 @@ export async function searchTrialPlaces(query:string,env:Env){
  const parsed=z.object({places:z.array(z.unknown()).max(5).default([])}).safeParse(raw);
  if(!parsed.success)throw new Failure('GOOGLE_PLACES_INVALID_RESPONSE',503);
  return parsed.data.places.flatMap(raw=>{const place=verifiedTrialPlace(raw);return place?[place]:[];});
+}
+export async function searchManualPlaces(query:string,env:Env,bias?:Coordinate){
+ const payload:Record<string,unknown>={textQuery:query,regionCode:'KR',languageCode:'ko',pageSize:6};
+ if(bias&&Number.isFinite(bias.latitude)&&Number.isFinite(bias.longitude)){
+  payload.locationBias={circle:{center:{latitude:bias.latitude,longitude:bias.longitude},radius:30000}};
+ }
+ const raw=await request(env,'https://places.googleapis.com/v1/places:searchText',{
+  method:'POST',headers:{...trialLookupHeaders(env,trialFields.map(field=>'places.'+field).join(',')),'Content-Type':'application/json'},
+  body:JSON.stringify(payload)
+ },'MANUAL_SEARCH');
+ const parsed=z.object({places:z.array(z.unknown()).max(6).default([])}).safeParse(raw);
+ if(!parsed.success)throw new Failure('GOOGLE_PLACES_INVALID_RESPONSE',503);
+ return parsed.data.places.flatMap(raw=>{
+  const place=verifiedTrialPlace(raw);
+  return place?[{id:place.id,name:place.name,address:place.address,latitude:place.location.latitude,longitude:place.location.longitude,source:'GOOGLE_PLACES' as const}]:[];
+ });
 }
 export async function lookupTrialPlace(id:string,env:Env){
  placeId.parse(id);

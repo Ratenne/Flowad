@@ -82,6 +82,10 @@
       <symbol id="i-chevron" viewBox="0 0 24 24">
         <path d="m6 9 6 6 6-6" />
       </symbol>
+      <symbol id="i-search" viewBox="0 0 24 24">
+        <circle cx="11" cy="11" r="7" />
+        <path d="m20 20-3.5-3.5" />
+      </symbol>
       <symbol id="i-external" viewBox="0 0 24 24">
         <path d="M8 16 16 8M8 8h8v8" />
       </symbol>
@@ -93,7 +97,10 @@
         </svg><span>결론</span></a>
       <nav><button id="allTab" class="rail-button selected" aria-label="추천 코스" aria-pressed="true"><svg>
             <use href="#i-route" />
-          </svg><span>추천</span><small id="recommendationCount" hidden>0</small></button><button id="savedNav"
+          </svg><span>추천</span><small id="recommendationCount" hidden>0</small></button><button id="customCourseBtn"
+          class="rail-button" aria-label="직접 코스 만들기"><svg>
+            <use href="#i-search" />
+          </svg><span>직접</span></button><button id="savedNav"
           class="rail-button" aria-label="저장한 길" aria-pressed="false"><svg>
             <use href="#i-bookmark" />
           </svg><span>저장</span><i id="savedCount">0</i></button><button id="settingsBtn" class="rail-button"
@@ -151,6 +158,7 @@
               <use href="#i-arrow" />
             </svg></button><small id="catalogStatus">전국 공개 명소를 출발지에서 도로로 연결합니다.</small></div>
         <button id="compareRoutes" type="button" class="button-secondary" hidden disabled>선택 코스 비교</button>
+        <button id="openCustomCourse" type="button" class="button-secondary">직접 코스 검색·만들기</button>
         <button id="refreshRecommendations" type="button" class="button-secondary" hidden>주변 코스 다시 찾기</button>
         <div id="routeCards" class="route-cards" hidden></div>
         <div id="emptyState" class="empty-state" hidden><svg>
@@ -373,6 +381,40 @@
   </dialog>
   <dialog id="detailDialog" class="detail-dialog">
     <div id="detailContent"></div>
+  </dialog>
+  <dialog id="customCourseDialog" class="settings-dialog" aria-labelledby="customCourseTitle">
+    <header class="dialog-header">
+      <div>
+        <p class="overline">MANUAL COURSE</p>
+        <h2 id="customCourseTitle">직접 코스 검색·만들기</h2>
+      </div><button class="dialog-close" data-close="customCourseDialog" aria-label="직접 코스 닫기"><svg>
+          <use href="#i-close" />
+        </svg></button>
+    </header>
+    <div class="settings-content">
+      <section class="settings-page" style="display:block">
+        <div id="customOriginStatus" class="settings-note" role="status"></div>
+        <button id="customSetOrigin" type="button" class="button-secondary" hidden>출발 위치 설정</button>
+        <form id="customPlaceForm" style="margin-top:12px">
+          <label for="customPlaceQuery">장소명 · 도로명/지번 주소</label>
+          <div style="display:flex;gap:8px;margin-top:6px">
+            <input id="customPlaceQuery" type="search" minlength="2" maxlength="150" placeholder="예: 서울역, 양평 두물머리, 한강대로 405" required style="flex:1">
+            <button type="submit" class="button-secondary">검색</button>
+          </div>
+          <p id="customPlaceStatus" class="settings-note" role="status" aria-live="polite"></p>
+        </form>
+        <div id="customPlaceResults" class="city-choices" style="margin-top:8px"></div>
+        <h3 style="margin-top:18px">선택한 경유지 (<span id="customStopsCount">0</span>/15)</h3>
+        <ol id="customStopsList" class="timeline"></ol>
+        <label class="setting-row" for="customRoundTrip" style="margin-top:12px"><span>코스 형태</span><select id="customRoundTrip">
+            <option value="round">출발지로 돌아오는 왕복</option>
+            <option value="oneway">마지막 목적지에서 마치는 편도</option>
+          </select></label>
+      </section>
+    </div>
+    <footer class="dialog-footer"><span id="customCourseHint">장소를 1개 이상 추가하세요.</span><button id="applyCustomCourse" type="button" class="button-primary" disabled>이 코스로 시작하기<svg>
+          <use href="#i-arrow" />
+        </svg></button></footer>
   </dialog>
   <dialog id="teslaVehicleDialog" class="location-dialog" aria-labelledby="teslaVehicleTitle">
     <header class="dialog-header">

@@ -11,6 +11,7 @@ import {connectionSection,integrations} from './ux-presentation.js';
 import {haversineMeters,multiEntryMarkup,multiPreviewMarkup,multiResultMarkup,relayPanelMarkup,signedWaypointMessages} from './tesla-multi.js';
 // import {bindGpsTrial,gpsTrialEntry} from './tesla-gps-trial.js';
 import {courseFromApi,bookmarkTemplate,restoreBookmarks,bookmarkCourse,arrivalTimes,applyVerifiedRoute} from './dynamic-courses.js';
+import {initCustomCourseModal} from './custom-course.js';
 let routes=[];
 import {startTeslaLogin} from './tesla-login.js';
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
@@ -368,7 +369,24 @@ $('#detailDialog').addEventListener('click',async e=>{
  if(close)$('#detailDialog').close();if(save)saveRoute(save.dataset.save);
  if(drive){selectRoute(drive.dataset.driveDetail);$('#detailDialog').close();setDrivingPreview(true);}
 });
-$('#aboutBtn').addEventListener('click',()=>openDialog($('#aboutDialog')));$$('[data-close]').forEach(b=>b.addEventListener('click',()=>$('#'+b.dataset.close).close()));$$('dialog').forEach(d=>{d.addEventListener('close',()=>{if(!$('dialog[open]'))document.body.classList.remove('modal-open');if(d.id==='detailDialog'&&!d.open)detailId=null});d.addEventListener('click',e=>{if(e.target===d){const b=d.getBoundingClientRect();if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)d.close()}})});
+$('#aboutBtn').addEventListener('click',()=>openDialog($('#aboutDialog')));
+const customCourseModal=initCustomCourseModal({
+ dialog:$('#customCourseDialog'),
+ getOrigin:()=>state.location,
+ getConditions:()=>({...vehicleRecommendationConditions(),walking:$('#walking').checked}),
+ openLocationPicker:()=>openManualDeparture(),
+ onCourseCreated:rawCourse=>{
+  const course=courseFromApi(rawCourse);
+  routes=[course,...routes.filter(r=>r.id!==course.id)];
+  recommendations=[course,...recommendations.filter(r=>r.id!==course.id)];
+  state.tab='all';state.selected=course.id;state.explicitCourseSelection=true;
+  render();syncSelection();showDetail(course.id);
+ },
+ toast
+});
+$('#customCourseBtn')?.addEventListener('click',()=>customCourseModal.open());
+$('#openCustomCourse')?.addEventListener('click',()=>customCourseModal.open());
+$$('[data-close]').forEach(b=>b.addEventListener('click',()=>$('#'+b.dataset.close).close()));$$('dialog').forEach(d=>{d.addEventListener('close',()=>{if(!$('dialog[open]'))document.body.classList.remove('modal-open');if(d.id==='detailDialog'&&!d.open)detailId=null});d.addEventListener('click',e=>{if(e.target===d){const b=d.getBoundingClientRect();if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)d.close()}})});
 const sketch=$('#courseFallback');
 function adjustSketch(dx=0,dy=0,factor=1){
  const svg=sketch.querySelector('svg');if(!svg)return;

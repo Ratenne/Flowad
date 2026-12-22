@@ -64,7 +64,7 @@ export function multiNavigationOutcome(p:Plan){
   vehicleNavigationStatus:p.vehicleStatus==='VEHICLE_CONFIRMED'?'VEHICLE_NAVIGATION_CONFIRMED':'VEHICLE_NAVIGATION_NOT_CONFIRMED'};
 }
 export function orderedNavigationStops(points:Point[]):Stop[]{
- if(points.length<3||points[0]?.type!=='ORIGIN')throw new Failure('INVALID_NAVIGATION_ITINERARY');
+ if(points.length<2||points[0]?.type!=='ORIGIN')throw new Failure('INVALID_NAVIGATION_ITINERARY');
  if(points.length-1>maxNavigationStops)throw new Failure('WAYPOINT_LIMIT_EXCEEDED');
  let destination=false;
  for(let i=0;i<points.length;i++){

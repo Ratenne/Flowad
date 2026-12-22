@@ -15,9 +15,9 @@ const methods:Record<string,'GET'|'POST'>={
   ...recommendationMethods,'/api/charging/recommendations':'POST',
   '/api/location/address':'POST','/api/location/map-config':'GET',
   '/api/places/search':'POST','/api/courses/custom':'POST',
-  ...Object.fromEntries(['status','callback','authorize','resume','disconnect','vehicles','select','reading','location','navigation/preview','navigation/destination/preview','navigation/send','navigation/confirm','navigation/multi/preview','navigation/multi/dry-run','navigation/multi/send','navigation/multi/confirm','navigation/multi/map-places','navigation/relay/send','navigation/relay/status',
+  ...Object.fromEntries(['status','callback','authorize','resume','disconnect','vehicles','select','reading','location','navigation/preview','navigation/destination/preview','navigation/send','navigation/confirm','navigation/multi/preview','navigation/multi/dry-run','navigation/multi/send','navigation/multi/confirm','navigation/multi/map-places','navigation/relay/send','navigation/relay/current',
    // ...['status','prepare','send','report','stop','reset'].map(action=>'navigation/gps-trial/'+action),
-   ...['waypoints','waypoints-trial'].flatMap(surface=>waypointsActions.map(action=>'navigation/'+surface+'/'+action))].map(p=>['/api/tesla/'+p,p==='status'||p==='callback'||p==='navigation/relay/status'?'GET':'POST'])) as Record<string,'GET'|'POST'>
+   ...['waypoints','waypoints-trial'].flatMap(surface=>waypointsActions.map(action=>'navigation/'+surface+'/'+action))].map(p=>['/api/tesla/'+p,p==='status'||p==='callback'||p==='navigation/relay/current'?'GET':'POST'])) as Record<string,'GET'|'POST'>
 };
 export const app=createApiApp(methods);
 mountRecommendationApi(app);

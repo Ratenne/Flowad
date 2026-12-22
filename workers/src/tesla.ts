@@ -69,9 +69,12 @@ tesla.get('/status',async c=>{
   }finally{await lease.save(true);}
   if(secure(c))setSession(c,id!,s);
   const selectedVehicle=s.tokens&&s.selected&&Object.hasOwn(s.vehicles,s.selected)?s.selected:undefined;
+  const activePlan=selectedVehicle&&s.plan&&s.plan.expires>now()&&s.plan.vehicle===selectedVehicle&&s.plan.mode==='MULTI_STOP'&&s.plan.multi?.strategy==='KR_RELAY'&&s.plan.multi.relay?s.plan:undefined;
+  const activeRelay=activePlan?{planId:activePlan.id,courseName:activePlan.stops.map(st=>st.name).join(' · '),stops:activePlan.stops,relay:activePlan.multi!.relay!,expiresAt:activePlan.expires}:undefined;
   return c.json({connection:s.tokens?'CONNECTED':'NOT_CONNECTED',oauthStatus:s.tokens?'OAUTH_CONNECTED':'NOT_CONNECTED',
     ...(selectedVehicle?{selectedVehicle:true,vehicleCount:Object.keys(s.vehicles).length,vehicleName:selectedVehicleName(s,selectedVehicle),vehicleNameCached:!!s.vehicleNames?.[selectedVehicle]}:{}),
     ...(s.tokens&&s.locationGranted?{locationGranted:true}:{}),...(s.tokens&&s.commands?{commandsGranted:true}:{}),...(s.tokens&&s.work?.ready?{workReady:true}:{}),
+    ...(activeRelay?{activeRelay}:{}),
     ...(secure(c)&&waypointsEnabled(c.env)?{waypointsAvailable:true}:{}),
     ...(secure(c)&&waypointsTrialEnabled(c.env)?{waypointsTrialAvailable:true}:{}),
     locationReady:secure(c)&&!!(s.locationGranted&&selectedVehicle),navigation:waypointsEnabled(c.env)?'WAYPOINTS':configured(c.env)?'SINGLE_DESTINATION':'NOT_CONFIGURED',csrf:s.csrf,secure:secure(c),...(multiCapabilities(c.env).featureEnabled?{multiNavigation:multiCapabilities(c.env)}:{}),message:waypointsEnabled(c.env)?'전송 후 차량 화면에서 방문 순서와 경로 안내를 확인하세요.':'단일 목적지 GPS 전송 후 차량 화면에서 경로 안내를 확인하세요.'});

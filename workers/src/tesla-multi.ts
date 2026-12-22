@@ -15,7 +15,7 @@ type C=Context<Bindings>;
 type Dependencies={lease:(c:C)=>Lease;selected:(s:Session)=>string;outcome:(p:Plan)=>unknown};
 const previewInput=z.object({ticket:z.string().min(1).max(65536),strategy:z.enum(['AUTO','KR_RELAY','WAYPOINTS','GPS_ORDERED']).optional()}).strict();
 const planInput=z.object({planId:z.string().uuid()}).strict();
-const relaySendInput=z.object({planId:z.string().uuid(),order:z.number().int().min(1).max(16),wakeIfAsleep:z.boolean().optional()}).strict();
+const relaySendInput=z.object({planId:z.string().uuid(),order:z.number().int().min(1).max(16),wakeIfAsleep:z.boolean().optional(),verifyRoute:z.boolean().optional()}).strict();
 const relayVerifyDelayMs=4000;
 const relayWakePollIntervalMs=3000;
 const relayWakeMaxAttempts=5;
@@ -97,48 +97,51 @@ export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
    if(!stop)throw new Failure('INVALID_DESTINATION');
    const vin=s.vehicles[vehicleId],client=new TeslaClient(c.env,l),vehiclePath='/api/1/vehicles/'+encodeURIComponent(vin);
    await client.access();if(!s.commands)throw new Failure('COMMAND_PERMISSION_REQUIRED');
-   const readState=async()=>{
-    const parsed=z.object({response:z.object({state:z.string()})}).safeParse(await client.get(vehiclePath));
-    return parsed.success?parsed.data.response.state:'unknown';
-   };
-   let state=await readState();
-   if(state!=='online'){
-    if(input.wakeIfAsleep!==true){
-     return c.json({ok:false,code:'VEHICLE_ASLEEP',message:'차량이 절전 상태입니다. 깨운 뒤 전송할까요?'},409);
-    }
+   if(input.wakeIfAsleep===true){
     await client.wakeVehicle(vin);
+    let state='unknown';
     for(let attempt=0;attempt<relayWakeMaxAttempts;attempt++){
      await sleep(relayWakePollIntervalMs);
-     state=await readState().catch(()=>'unknown');
+     const parsed=z.object({response:z.object({state:z.string()})}).safeParse(await client.get(vehiclePath).catch(()=>null));
+     state=parsed.success?parsed.data.response.state:'unknown';
      if(state==='online')break;
     }
     if(state!=='online'){
      return c.json({ok:false,code:'VEHICLE_ASLEEP',message:'차량이 아직 깨어나지 않았습니다. 잠시 후 다시 시도해 주세요.'},409);
     }
    }
-   const beforeDriveState=await client.getDriveState(vin).catch(()=>null);
    let method:'C03_ADDRESS'|'C01_GPS'='C01_GPS';
    let sent=false;
    if(stop.roadAddress){
     try{
      const shareRes=await client.sendShareAddress(vin,stop.roadAddress,'ko-KR');
      if(commandAcceptance(shareRes)==='ACCEPTED'){method='C03_ADDRESS';sent=true;}
-    }catch{
+    }catch(e){
+     if(e instanceof Failure&&e.code==='VEHICLE_ASLEEP'){
+      return c.json({ok:false,code:'VEHICLE_ASLEEP',message:'차량이 절전 상태입니다. 깨운 뒤 전송할까요?'},409);
+     }
      // Fallback to C01 GPS when C03 share address fails (HTTP 4xx/5xx or rejected).
     }
    }
    if(!sent){
-    const gpsRes=await client.sendGpsDestination(vin,stop.latitude,stop.longitude,0);
-    if(commandAcceptance(gpsRes)!=='ACCEPTED')throw new Failure('COMMAND_REJECTED');
-    method='C01_GPS';
+    try{
+     const gpsRes=await client.sendGpsDestination(vin,stop.latitude,stop.longitude,0);
+     if(commandAcceptance(gpsRes)!=='ACCEPTED')throw new Failure('COMMAND_REJECTED');
+     method='C01_GPS';
+    }catch(e){
+     if(e instanceof Failure&&e.code==='VEHICLE_ASLEEP'){
+      return c.json({ok:false,code:'VEHICLE_ASLEEP',message:'차량이 절전 상태입니다. 깨운 뒤 전송할까요?'},409);
+     }
+     throw e;
+    }
    }
    let routeVerified=false;
    let warningCode:string|undefined;
-   let afterDriveState:DriveStateReading|null=beforeDriveState;
-   if(method==='C03_ADDRESS'){
+   let afterDriveState:DriveStateReading|null=null;
+   if(method==='C03_ADDRESS'&&input.verifyRoute===true){
     await sleep(relayVerifyDelayMs);
     afterDriveState=await client.getDriveState(vin).catch(()=>null);
-    routeVerified=didDriveStateChange(beforeDriveState,afterDriveState);
+    routeVerified=didDriveStateChange(null,afterDriveState);
     if(!routeVerified)warningCode='ROUTE_NOT_CONFIRMED';
    }
    const relay=p.multi.relay;
@@ -158,16 +161,14 @@ export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
    return c.json({ok:false,error:error.code,code:error.code},error.status);
   }
  });
- tesla.get('/navigation/relay/status',async c=>{
-  try{
-   const l=deps.lease(c),s=l.data;
-   const vehicleId=deps.selected(s),vin=s.vehicles[vehicleId];
-   const driveState=await new TeslaClient(c.env,l).getDriveState(vin);
-   return c.json({latitude:driveState.latitude,longitude:driveState.longitude,activeRouteDestination:driveState.activeRouteDestination,activeRouteLatitude:driveState.activeRouteLatitude,activeRouteLongitude:driveState.activeRouteLongitude,shiftState:driveState.shiftState,locationGranted:!!s.locationGranted});
-  }catch(e){
-   const error=e instanceof Failure?e:new Failure('SERVICE_UNAVAILABLE',503);
-   return c.json({error:error.code},error.status);
+ tesla.get('/navigation/relay/current',async c=>{
+  const s=deps.lease(c).data,p=s.plan;
+  const selectedVehicle=s.tokens&&s.selected&&Object.hasOwn(s.vehicles,s.selected)?s.selected:undefined;
+  if(!selectedVehicle||!p||p.expires<=now()||p.vehicle!==selectedVehicle||p.mode!=='MULTI_STOP'||p.multi?.strategy!=='KR_RELAY'||!p.multi.relay){
+   return c.json({active:false});
   }
+  const courseName=p.stops.map(st=>st.name).join(' · ');
+  return c.json({active:true,planId:p.id,courseName,stops:p.stops,relay:p.multi.relay,expiresAt:p.expires});
  });
  tesla.post('/navigation/multi/map-places',operation(async c=>{
   const input=planInput.extend({order:z.number().int().min(1).max(16)}).parse(await c.req.json()),p=await plan(c,input.planId);

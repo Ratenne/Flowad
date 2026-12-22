@@ -8,7 +8,7 @@ import {createNaverMapView} from './naver-map.js';
 import {hasFreshRoadProof,requestRoadVerification,roadRetryMessage,roadVerificationCredential} from './navigation-readiness.js';
 import {previewMarkup,actualRoadLegs,terrainKey} from './course-preview.js';
 import {connectionSection,integrations} from './ux-presentation.js';
-import {haversineMeters,multiEntryMarkup,multiPreviewMarkup,multiResultMarkup,relayPanelMarkup,signedWaypointMessages} from './tesla-multi.js';
+import {haversineMeters,multiEntryMarkup,multiPreviewMarkup,multiResultMarkup,relayPanelMarkup,relayResumeBannerMarkup,signedWaypointMessages} from './tesla-multi.js';
 // import {bindGpsTrial,gpsTrialEntry} from './tesla-gps-trial.js';
 import {courseFromApi,bookmarkTemplate,restoreBookmarks,bookmarkCourse,arrivalTimes,applyVerifiedRoute} from './dynamic-courses.js';
 import {initCustomCourseModal} from './custom-course.js';
@@ -908,6 +908,8 @@ async function readTeslaStatus(){
   button.hidden=connected;$('#teslaList').hidden=!connected||d.vehicleCount===1;$('#teslaDisconnect').hidden=!connected;$('#teslaLocation').hidden=!connected;$('#teslaReading').hidden=!state.teslaVehicleName;
   $('#teslaLocation').textContent=state.teslaLocationGranted?'차량 위치 조회':'차량 위치 권한 연결';
   renderConnectedVehicle();
+  if(d.activeRelay)syncActiveRelayFromServer(d.activeRelay);
+  else renderRelayResumeBanner();
   if(changed&&!navigationBusy&&!navigationPlan&&state.integration==='tesla'&&detailId&&$('#detailDialog').open)renderDetail(detailId);
   return d;
  }catch{$('#teslaStatus').textContent='Tesla 연결 상태를 확인할 수 없습니다.';return null;}
@@ -1433,6 +1435,94 @@ function showPlanRenewal(output,plan){
  const action=plan.mode==='MULTI_STOP'?`data-tesla-multi-preview="${safeText(plan.courseId)}" data-strategy="${safeText(plan.strategy)}"`:`data-tesla-preview="${safeText(plan.courseId)}"`;
  output.innerHTML=`<p>전송 계획을 같은 코스로 다시 준비할 수 있어요. 차량과 목적지를 다시 확인해 주세요.</p><button class="button-secondary" data-renew-plan ${action}>이 코스 다시 준비</button>`;
 }
+const RELAY_STORAGE_KEY='flowad-active-relay-v1';
+let savedRelayUi={busy:false,asleepOrder:null,message:''};
+function loadActiveRelay(){
+ try{
+  const raw=localStorage.getItem(RELAY_STORAGE_KEY);
+  if(!raw)return null;
+  const parsed=JSON.parse(raw);
+  if(!parsed||!parsed.planId||!Array.isArray(parsed.stops)||!parsed.stops.length)return null;
+  if(parsed.expiresAt&&parsed.expiresAt*1000<=Date.now()){localStorage.removeItem(RELAY_STORAGE_KEY);return null;}
+  return parsed;
+ }catch{return null;}
+}
+function saveActiveRelay(data){
+ try{
+  if(!data||!data.planId)return;
+  localStorage.setItem(RELAY_STORAGE_KEY,JSON.stringify({
+   planId:data.planId,
+   courseName:data.courseName||(data.stops??[]).map(s=>s.name).join(' · '),
+   stops:data.stops,
+   currentOrder:data.currentOrder??data.relay?.currentOrder??0,
+   completedOrders:data.completedOrders??data.relay?.completedOrders??[],
+   expiresAt:data.expiresAt??Math.floor(Date.now()/1000)+12*3600
+  }));
+ }catch{}
+ renderRelayResumeBanner();
+}
+function clearActiveRelay(){
+ try{localStorage.removeItem(RELAY_STORAGE_KEY);}catch{}
+ savedRelayUi={busy:false,asleepOrder:null,message:''};
+ renderRelayResumeBanner();
+}
+function syncActiveRelayFromServer(active){
+ if(!active?.planId||!Array.isArray(active.stops)||!active.stops.length)return;
+ saveActiveRelay({planId:active.planId,courseName:active.courseName,stops:active.stops,relay:active.relay,expiresAt:active.expiresAt});
+}
+function renderRelayResumeBanner(){
+ const banner=$('#relayResumeBanner');
+ if(!banner)return;
+ const saved=loadActiveRelay();
+ const html=saved?relayResumeBannerMarkup(saved,savedRelayUi):'';
+ banner.hidden=!html;
+ banner.innerHTML=html;
+}
+$('#relayResumeBanner')?.addEventListener('click',async e=>{
+ const clearBtn=e.target.closest('[data-resume-relay-clear]');
+ if(clearBtn){clearActiveRelay();return;}
+ const sendBtn=e.target.closest('[data-resume-relay-send]');
+ const wakeBtn=e.target.closest('[data-resume-relay-wake]');
+ if((!sendBtn&&!wakeBtn)||savedRelayUi.busy)return;
+ const saved=loadActiveRelay();
+ if(!saved)return;
+ const order=Number(wakeBtn?wakeBtn.dataset.resumeRelayWake:sendBtn.dataset.resumeRelaySend);
+ savedRelayUi={busy:true,asleepOrder:null,message:'전송 중…'};
+ renderRelayResumeBanner();
+ try{
+  if(!teslaCsrf)await teslaStatus();
+  const response=await fetch('./api/tesla/navigation/relay/send',{
+   method:'POST',
+   headers:{'X-CSRF-Token':teslaCsrf,'Content-Type':'application/json'},
+   body:JSON.stringify({planId:saved.planId,order,...(wakeBtn?{wakeIfAsleep:true}:{})}),
+   cache:'no-store'
+  });
+  const data=await response.json().catch(()=>null);
+  if(response.status===409&&data?.code==='VEHICLE_ASLEEP'){
+   savedRelayUi={busy:false,asleepOrder:order,message:''};
+   renderRelayResumeBanner();
+   return;
+  }
+  if(!response.ok){
+   const code=data?.code||data?.error||'REQUEST_FAILED';
+   savedRelayUi={busy:false,asleepOrder:null,message:signedWaypointMessages[code]||navigationErrors[code]||'전송에 실패했습니다.'};
+   if(code==='PLAN_EXPIRED')clearActiveRelay();
+   else renderRelayResumeBanner();
+   return;
+  }
+  const updated={...saved,currentOrder:data.relay?.currentOrder??order,completedOrders:data.relay?.completedOrders??saved.completedOrders};
+  if(!data.nextOrder){clearActiveRelay();toast('마지막 경유지까지 전송했습니다.');}
+  else{
+   savedRelayUi={busy:false,asleepOrder:null,message:data.method==='C01_GPS'?'좌표로 전송했습니다. 차량 화면에서 [시작]을 눌러주세요.':'경유지를 차량으로 보냈습니다.'};
+   saveActiveRelay(updated);
+   toast(order+'번 경유지를 차량으로 보냈어요.');
+  }
+ }catch{
+  savedRelayUi={busy:false,asleepOrder:null,message:'네트워크 오류로 전송하지 못했습니다.'};
+  renderRelayResumeBanner();
+ }
+});
+renderRelayResumeBanner();
 $('#detailDialog').addEventListener('click',async e=>{
  const preview=e.target.closest('[data-tesla-multi-preview]'),dry=e.target.closest('[data-tesla-multi-dry-run]'),confirm=e.target.closest('[data-tesla-multi-confirm]');
  const map=e.target.closest('[data-map-places]'),send=e.target.closest('[data-multi-send]');
@@ -1440,11 +1530,36 @@ $('#detailDialog').addEventListener('click',async e=>{
  if((!preview&&!dry&&!confirm&&!map&&!send&&!relaySendBtn&&!relayWakeBtn)||navigationBusy||state.integration!=='tesla')return;
  const output=$('#teslaNavigationPreview'),button=preview||dry||confirm||map||send||relaySendBtn||relayWakeBtn,origin=state.location;
  navigationBusy=true;button.disabled=true;
+ const isTeslaBrowser=(typeof locationEnvironment!=='undefined'&&locationEnvironment?.provider==='tesla')||(typeof navigator!=='undefined'&&/\bTesla\b/i.test(navigator.userAgent||''));
  const relayState=(navigationPlan?.strategy==='KR_RELAY'&&navigationPlan._relayUi)
   ?navigationPlan._relayUi
-  :{sendingOrder:null,autoEnabled:false,autoSentOrders:new Set(),alert:null,lastPollText:'',timer:null};
- function stopRelayPoll(){
-  if(relayState.timer){clearInterval(relayState.timer);relayState.timer=null;}
+  :{sendingOrder:null,autoEnabled:false,autoSentOrders:new Set(),alert:null,lastPollText:'',watchId:null,wakeLock:null,dwellSince:null,dwellOrder:null,isTeslaBrowser};
+ relayState.isTeslaBrowser=isTeslaBrowser;
+ function stopRelayTracking(){
+  if(relayState.watchId!=null&&typeof navigator!=='undefined'&&navigator.geolocation?.clearWatch){
+   try{navigator.geolocation.clearWatch(relayState.watchId);}catch{}
+   relayState.watchId=null;
+  }
+  if(relayState.wakeLock){
+   try{void relayState.wakeLock.release();}catch{}
+   relayState.wakeLock=null;
+  }
+  relayState.dwellSince=null;
+  relayState.dwellOrder=null;
+ }
+ function persistRelay(plan){
+  if(plan?.strategy!=='KR_RELAY'||typeof saveActiveRelay!=='function')return;
+  if(plan.relay?.currentOrder>0&&!(plan.stops??[]).find(s=>s.order>plan.relay.currentOrder)){
+   clearActiveRelay();
+   return;
+  }
+  saveActiveRelay({
+   planId:plan.planId,
+   courseName:plan.courseName||(plan.stops??[]).map(s=>s.name).join(' · '),
+   stops:plan.stops,
+   relay:plan.relay,
+   expiresAt:plan.expiresAt
+  });
  }
  function renderRelay(){
   if(!navigationPlan||navigationPlan.strategy!=='KR_RELAY'||!output)return;
@@ -1453,8 +1568,8 @@ $('#detailDialog').addEventListener('click',async e=>{
   const toggle=output.querySelector('#relayAutoToggle');
   if(toggle)toggle.addEventListener('change',()=>{
    relayState.autoEnabled=toggle.checked;
-   if(toggle.checked)startRelayPoll();
-   else stopRelayPoll();
+   if(toggle.checked)startRelayTracking();
+   else stopRelayTracking();
   });
  }
  async function executeRelaySend(targetOrder,wakeIfAsleep=false){
@@ -1484,58 +1599,82 @@ $('#detailDialog').addEventListener('click',async e=>{
    }
    current.relay=data.relay;
    relayState.sendingOrder=null;
+   relayState.dwellSince=null;
+   relayState.dwellOrder=null;
    if(data.warningCode==='ROUTE_NOT_CONFIRMED')relayState.alert={type:'ROUTE_NOT_CONFIRMED',order:targetOrder};
    else if(data.method==='C01_GPS')relayState.alert={type:'C01_GPS',order:targetOrder};
    else relayState.alert=null;
+   persistRelay(current);
    renderRelay();
    if(typeof toast==='function'){
     if(data.routeVerified)toast(targetOrder+'번 경유지 안내를 시작했어요.');
     else if(data.method==='C01_GPS')toast(targetOrder+'번 경유지를 좌표로 전송했어요. 차량 화면에서 [시작]을 눌러주세요.');
    }
-   if(!data.nextOrder)stopRelayPoll();
+   if(!data.nextOrder)stopRelayTracking();
   }catch(err){
    relayState.sendingOrder=null;
    relayState.alert={type:'ERROR',message:signedWaypointMessages[err.message]||navigationErrors[err.message]||'경유지 전송에 실패했습니다. 잠시 후 다시 시도해 주세요.'};
    renderRelay();
   }
  }
- async function pollRelayArrival(){
+ function onGpsPosition(pos){
   const current=navigationPlan;
-  if(!relayState.autoEnabled||document.visibilityState!=='visible'||!current||current.strategy!=='KR_RELAY'||origin!==state.location||navigationBusy)return;
-  if(!$('#detailDialog')?.open){stopRelayPoll();return;}
+  if(!relayState.autoEnabled||isTeslaBrowser||!current||current.strategy!=='KR_RELAY'||origin!==state.location||navigationBusy)return;
+  const accuracy=pos?.coords?.accuracy;
+  const lat=pos?.coords?.latitude;
+  const lon=pos?.coords?.longitude;
+  if(typeof lat!=='number'||typeof lon!=='number')return;
+  if(typeof accuracy==='number'&&accuracy>50){
+   relayState.lastPollText='GPS 오차 큼 ('+Math.round(accuracy)+'m) · 위치 안정화 대기 중';
+   relayState.dwellSince=null;
+   return;
+  }
   const curOrder=current.relay?.currentOrder||0;
   if(curOrder<=0)return;
   const curStop=(current.stops??[]).find(s=>s.order===curOrder);
   const nextStop=(current.stops??[]).find(s=>s.order>curOrder);
-  if(!curStop||!nextStop){stopRelayPoll();return;}
+  if(!curStop||!nextStop){stopRelayTracking();return;}
   if(relayState.autoSentOrders.has(nextStop.order))return;
-  try{
-   const response=await fetch('./api/tesla/navigation/relay/status',{cache:'no-store'});
-   if(!response.ok)return;
-   const status=await response.json();
-   if(typeof status?.latitude!=='number'||typeof status?.longitude!=='number'){
-    relayState.lastPollText=status?.locationGranted===false?'차량 위치 권한이 없습니다. 설정 → 차량에서 위치 권한을 연결해 주세요.':'차량 위치 좌표를 받지 못했어요. (설정 → 차량에서 위치 권한 연결 확인)';
-    renderRelay();
-    return;
+  const dist=haversineMeters(lat,lon,curStop.latitude,curStop.longitude);
+  const nowMs=Date.now();
+  if(dist<=250){
+   if(relayState.dwellOrder!==nextStop.order||!relayState.dwellSince){
+    relayState.dwellOrder=nextStop.order;
+    relayState.dwellSince=nowMs;
    }
-   const dist=haversineMeters(status.latitude,status.longitude,curStop.latitude,curStop.longitude);
-   relayState.lastPollText='최근 위치 확인: '+curStop.name+'까지 약 '+Math.round(dist)+'m';
-   if(dist<=250&&!relayState.autoSentOrders.has(nextStop.order)&&!navigationBusy){
+   const elapsed=nowMs-relayState.dwellSince;
+   relayState.lastPollText='도착 반경 진입: '+curStop.name+'까지 '+Math.round(dist)+'m ('+Math.min(3,(elapsed/1000)).toFixed(1)+'/3.0초)';
+   if(elapsed>=3000&&!relayState.autoSentOrders.has(nextStop.order)&&!navigationBusy){
     relayState.autoSentOrders.add(nextStop.order);
+    relayState.dwellSince=null;
     navigationBusy=true;
-    try{
-     await executeRelaySend(nextStop.order,false);
-     if(typeof toast==='function')toast('도착 감지(250m 이내) · '+nextStop.name+' 자동 전송');
-    }finally{navigationBusy=false;}
-   }else{
-    renderRelay();
+    void executeRelaySend(nextStop.order,false).finally(()=>{navigationBusy=false;});
+    if(typeof toast==='function')toast('도착 감지(250m·3초) · '+nextStop.name+' 자동 전송');
    }
-  }catch{/* Ignore transient polling failures */}
+  }else{
+   relayState.dwellSince=null;
+   relayState.dwellOrder=null;
+   relayState.lastPollText='추적 중: '+curStop.name+'까지 약 '+Math.round(dist)+'m (오차 '+Math.round(accuracy??0)+'m)';
+  }
+  const note=output?.querySelector?.('.relay-poll-note');
+  if(note)note.textContent=relayState.lastPollText;
  }
- function startRelayPoll(){
-  stopRelayPoll();
-  if(!relayState.autoEnabled)return;
-  relayState.timer=setInterval(()=>{void pollRelayArrival();},15000);
+ function startRelayTracking(){
+  stopRelayTracking();
+  if(isTeslaBrowser||!relayState.autoEnabled||typeof navigator==='undefined'||!navigator.geolocation?.watchPosition)return;
+  relayState.watchId=navigator.geolocation.watchPosition(onGpsPosition,()=>{
+   relayState.lastPollText='휴대폰 GPS 위치를 읽지 못했습니다. 위치 권한을 확인해 주세요.';
+  },{enableHighAccuracy:true,maximumAge:1000,timeout:10000});
+  if(navigator.wakeLock?.request){
+   navigator.wakeLock.request('screen').then(lock=>{
+    if(relayState.autoEnabled)relayState.wakeLock=lock;
+    else try{void lock.release();}catch{}
+   }).catch(()=>{});
+  }
+  if(typeof window!=='undefined'&&window.addEventListener&&!relayState._pagehideBound){
+   relayState._pagehideBound=true;
+   window.addEventListener('pagehide',()=>stopRelayTracking());
+  }
  }
  async function checkMultiPlan(){
   const current=navigationPlan,target=output.querySelector('#teslaMultiResult');
@@ -1565,7 +1704,7 @@ $('#detailDialog').addEventListener('click',async e=>{
    const order=Number(relayWakeBtn?relayWakeBtn.dataset.relayWakeSend:relaySendBtn.dataset.relaySend);
    await executeRelaySend(order,!!relayWakeBtn);
   }else if(preview){
-   if(navigationPlan?._relayUi?.timer){clearInterval(navigationPlan._relayUi.timer);navigationPlan._relayUi.timer=null;}
+   stopRelayTracking();
    navigationPlan=null;navigationOrigin=null;
    const course=routeForDetail(preview.dataset.teslaMultiPreview),explicitStrategy=preview.dataset.strategy;
    const ticket=await verifiedRoadTicket(course,output);
@@ -1573,9 +1712,10 @@ $('#detailDialog').addEventListener('click',async e=>{
    output.textContent='검증된 전체 방문 순서를 준비하고 있어요…';
    const result=await teslaPost('navigation/multi/preview',{ticket,...(explicitStrategy?{strategy:explicitStrategy}:{})});
    if(origin!==state.location||routeForDetail(course.id)!==course)return;
-   navigationPlan={...result,courseId:course.id};navigationOrigin=origin;
+   navigationPlan={...result,courseId:course.id,courseName:course.name};navigationOrigin=origin;
    if(result.strategy==='KR_RELAY'&&!result.requiresVehicleCheck){
     relayState.sendingOrder=null;relayState.autoEnabled=false;relayState.autoSentOrders=new Set();relayState.alert=null;relayState.lastPollText='';
+    persistRelay(navigationPlan);
     renderRelay();
    }else{
     output.innerHTML=result.requiresVehicleCheck?multiResultMarkup(result):multiPreviewMarkup(result,course.id);

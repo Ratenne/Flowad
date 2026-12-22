@@ -106,23 +106,52 @@ export class TeslaClient {
     if(!/^\/api\/1\/vehicles\/[^/]+\/command\/navigation_gps_request$/.test(path))throw new Failure('UNSUPPORTED_COMMAND');
     return this.sendNavigation(path,body,observe);
   }
-  async sendShareAddress(vin: string, address: string, locale = 'ko-KR') {
-    const path = `/api/1/vehicles/${encodeURIComponent(vin)}/command/navigation_request`;
+  private async sendDirectCommand(path: string, body: unknown) {
     if (this.config.environment === 'LIVE' && !this.config.allowRealVehicleCommands) throw new Failure('COMMAND_PERMISSION_REQUIRED');
     this.checkVehiclePath(path);
     const token = await this.access();
     if (!this.lease.data.commands) throw new Failure('COMMAND_PERMISSION_REQUIRED');
+    const url = teslaUpstream(this.config, this.config.fleetApiOrigin + path);
+    const init = teslaRequestHeaders(this.config, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const r = await httpJson(url, init, this.config.fleetRequestTimeoutMs);
+    const dataObj = r.data && typeof r.data === 'object' ? r.data as { error?: unknown; response?: { result?: unknown; reason?: unknown } | null } : null;
+    const reasonText = typeof dataObj?.error === 'string'
+      ? dataObj.error.toLowerCase()
+      : typeof dataObj?.response?.reason === 'string'
+        ? dataObj.response.reason.toLowerCase()
+        : '';
+    if (r.status === 408 || ['vehicle unavailable', 'vehicle asleep', 'vehicle offline'].some(s => reasonText.includes(s))) {
+      throw new Failure('VEHICLE_ASLEEP', 409);
+    }
+    if (r.status === 401) {
+      delete this.lease.data.tokens;
+      this.lease.data.vehicles = {};
+      delete this.lease.data.vehicleNames;
+      delete this.lease.data.selected;
+      throw new Failure('REAUTH_REQUIRED');
+    }
+    if (r.status === 403) throw new Failure('PERMISSION_DENIED');
+    if (r.status === 402) throw new Failure('PAYMENT_REQUIRED');
+    if (r.status === 421) throw new Failure('INCORRECT_REGION');
+    if (r.status === 400 && reasonText === 'invalid_command') throw new Failure('UNSUPPORTED_COMMAND');
+    if (r.status === 400 && reasonText.startsWith('tesla vehicle command protocol required')) throw new Failure('COMMAND_PROTOCOL_REQUIRED');
+    if (r.status === 429 || r.status >= 500) throw new Failure('COMMAND_RESULT_UNKNOWN');
+    if (r.status < 200 || r.status >= 300 || r.data === null) throw new Failure('REQUEST_FAILED');
+    return r.data;
+  }
+  async sendShareAddress(vin: string, address: string, locale = 'ko-KR') {
+    const path = `/api/1/vehicles/${encodeURIComponent(vin)}/command/navigation_request`;
     const body = {
       type: 'share_ext_content_raw',
       locale,
       timestamp_ms: Date.now(),
       value: { 'android.intent.extra.TEXT': address }
     };
-    return this.request(this.config.fleetApiOrigin + path, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    }, true);
+    return this.sendDirectCommand(path, body);
   }
   async sendGpsDestination(vin: string, lat: number, lon: number, order: 0 | 1 | 2 = 0) {
     const valid = z.object({
@@ -132,15 +161,7 @@ export class TeslaClient {
     }).safeParse({ lat, lon, order });
     if (!valid.success) throw new Failure('INVALID_DESTINATION');
     const path = `/api/1/vehicles/${encodeURIComponent(vin)}/command/navigation_gps_request`;
-    if (this.config.environment === 'LIVE' && !this.config.allowRealVehicleCommands) throw new Failure('COMMAND_PERMISSION_REQUIRED');
-    this.checkVehiclePath(path);
-    const token = await this.access();
-    if (!this.lease.data.commands) throw new Failure('COMMAND_PERMISSION_REQUIRED');
-    return this.request(this.config.fleetApiOrigin + path, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(valid.data)
-    }, true);
+    return this.sendDirectCommand(path, valid.data);
   }
   async getDriveState(vin: string): Promise<DriveStateReading> {
     const base = `/api/1/vehicles/${encodeURIComponent(vin)}/vehicle_data?endpoints=`;

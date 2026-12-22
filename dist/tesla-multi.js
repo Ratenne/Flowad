@@ -38,15 +38,16 @@ export function relayPanelMarkup(plan,uiState={}){
  const last=relay.lastResult??null;
  const sendingOrder=uiState.sendingOrder??null;
  const autoEnabled=!!uiState.autoEnabled;
+ const isTeslaBrowser=!!uiState.isTeslaBrowser;
  const alert=uiState.alert??null;
  const busy=sendingOrder!==null;
  const nextStop=currentOrder===0?stops[0]:stops.find(s=>s.order>currentOrder);
  const cta=nextStop
-  ?'<button type="button" class="button-primary relay-primary-btn" data-relay-send="'+safe(nextStop.order)+'"'+(busy?' disabled':'')+'>'+(currentOrder===0?'1번 경유지 보내고 코스 시작':'다음 경유지 보내기 ('+safe(nextStop.order)+'/'+safe(stops.length)+': '+safe(nextStop.name)+')')+'</button>'
+  ?'<button type="button" class="button-primary relay-primary-btn" style="min-height:52px;width:100%" data-relay-send="'+safe(nextStop.order)+'"'+(busy?' disabled':'')+'>'+(currentOrder===0?'1번 경유지 보내고 코스 시작':'다음 경유지 보내기 ('+safe(nextStop.order)+'/'+safe(stops.length)+': '+safe(nextStop.name)+')')+'</button>'
   :'<p class="relay-complete">마지막 경유지까지 전송했습니다.</p>';
  let alertHtml='';
  if(alert?.type==='VEHICLE_ASLEEP'){
-  alertHtml='<div id="relayAlert" class="relay-alert relay-alert-warn" role="alert"><p>차량이 절전 상태입니다.</p><button type="button" class="button-primary" data-relay-wake-send="'+safe(alert.order)+'"'+(busy?' disabled':'')+'>차량 깨우고 바로 전송</button></div>';
+  alertHtml='<div id="relayAlert" class="relay-alert relay-alert-warn" role="alert"><p>차량이 절전 상태입니다.</p><button type="button" class="button-primary" style="min-height:52px" data-relay-wake-send="'+safe(alert.order)+'"'+(busy?' disabled':'')+'>차량 깨우고 바로 전송</button></div>';
  }else if(alert?.type==='ROUTE_NOT_CONFIRMED'){
   alertHtml='<div id="relayAlert" class="relay-alert relay-alert-warn" role="alert"><p>전송은 완료되었으나 경로 변경이 즉시 확인되지 않았습니다. FSD/오토파일럿 활성화 중에는 원격 목적지 변경이 제한될 수 있습니다.</p></div>';
  }else if(alert?.type==='C01_GPS'){
@@ -71,17 +72,36 @@ export function relayPanelMarkup(plan,uiState={}){
    '<div class="relay-stop-info"><strong>'+safe(stop.order)+'. '+safe(stop.name)+'</strong>'+
    '<p class="relay-stop-address">'+addressText+'</p>'+
    '<div class="relay-stop-badges">'+methodBadge+' <span class="relay-badge '+statusClass+'">'+statusText+'</span></div></div>'+
-   '<button type="button" class="button-secondary relay-send-btn" data-relay-send="'+safe(stop.order)+'"'+(busy?' disabled':'')+'>보내기</button></li>';
+   '<button type="button" class="button-secondary relay-send-btn" style="min-height:52px" data-relay-send="'+safe(stop.order)+'"'+(busy?' disabled':'')+'>보내기</button></li>';
  }).join('');
+ const modeControls=isTeslaBrowser
+  ?'<p class="relay-browser-note" role="status">차량 브라우저에서는 경유지 도착 후 [다음 경유지 보내기] 버튼을 눌러주세요.</p>'
+  :'<label class="relay-auto-toggle"><input type="checkbox" id="relayAutoToggle"'+(autoEnabled?' checked':'')+'> 도착 시 자동 다음 경유지 전송 (휴대폰 GPS · 250m 이내 3초 유지)</label>';
  const pollText=uiState.lastPollText?'<small class="relay-poll-note">'+safe(uiState.lastPollText)+'</small>':'';
  return '<section class="relay-panel" data-strategy="KR_RELAY">'+
   '<h4>Tesla 구간 릴레이 (한국 내비)</h4>'+
   '<p>출발 · '+safe(plan?.origin?.name??'차량 현재 위치')+'</p>'+
   '<div class="relay-primary-action">'+cta+'</div>'+
-  '<label class="relay-auto-toggle"><input type="checkbox" id="relayAutoToggle"'+(autoEnabled?' checked':'')+'> 도착 시 자동 다음 경유지 전송 (250m 이내 · 15초 확인)</label>'+
+  modeControls+
   pollText+alertHtml+
   '<ol class="relay-stop-list">'+rows+'</ol>'+
   '</section>';
+}
+export function relayResumeBannerMarkup(saved,uiState={}){
+ if(!saved||!saved.planId||!Array.isArray(saved.stops)||!saved.stops.length)return '';
+ const cur=saved.currentOrder||0;
+ const next=cur===0?saved.stops[0]:saved.stops.find(s=>s.order>cur);
+ if(!next)return '';
+ const busy=!!uiState.busy;
+ const alertHtml=uiState.asleepOrder
+  ?'<div style="margin-top:8px"><p style="margin:0 0 6px">차량이 절전 상태입니다.</p><button type="button" class="button-primary" style="min-height:52px;width:100%" data-resume-relay-wake="'+safe(uiState.asleepOrder)+'"'+(busy?' disabled':'')+'>차량 깨우고 바로 전송</button></div>'
+  :(uiState.message?'<p style="margin:6px 0 0;font-size:.9em">'+safe(uiState.message)+'</p>':'');
+ return '<div style="padding:12px;border-radius:12px;border:1px solid rgba(228,179,139,.45);background:rgba(228,179,139,.1);margin-bottom:12px">'+
+  '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">'+
+  '<strong style="font-size:.92em">진행 중인 코스 · '+safe(saved.courseName||'직접 구성 코스')+'</strong>'+
+  '<button type="button" class="button-secondary" data-resume-relay-clear aria-label="진행 중인 코스 닫기" style="min-height:36px;padding:4px 10px">닫기</button></div>'+
+  '<button type="button" class="button-primary" style="min-height:52px;width:100%" data-resume-relay-send="'+safe(next.order)+'"'+(busy?' disabled':'')+'>진행 중인 코스 이어가기 · 다음: '+safe(next.order)+'번 경유지 보내기 ('+safe(next.name)+')</button>'+
+  alertHtml+'</div>';
 }
 export function multiPreviewMarkup(plan,courseId){
  const mapping=plan.strategy==='WAYPOINTS'&&!plan.googlePlaceCoverage?.complete&&plan.mappingConfigured?'<button class="button-secondary" data-map-places>확인하지 못한 장소 다시 확인</button>':'';

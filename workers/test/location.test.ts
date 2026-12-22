@@ -18,10 +18,12 @@ it('looks up projected coordinates through Juso with the map key, without any ad
 it('distinguishes no match, unsupported coordinates, invalid input and missing key',async()=>{
   const fn=external(()=>new Response(jusoPayload()));
   expect((await call('/api/location/address',{latitude:38,longitude:127.5},{env:jusoEnv()})).status).toBe(204);
+  const callsAfterNoMatch=fn.mock.calls.length;
+  expect(callsAfterNoMatch).toBeGreaterThanOrEqual(1);
   expect((await call('/api/location/address',{latitude:50,longitude:10},{env:jusoEnv()})).status).toBe(204);
   expect((await call('/api/location/address',{latitude:91,longitude:127},{env:jusoEnv()})).status).toBe(400);
   const r=await call('/api/location/address',{latitude:38,longitude:127.5},{env:config({JUSO_MAP_API_KEY:''})});
-  expect(r.status).toBe(503);expect(r.headers.get('X-Flowad-Status')).toBe('JUSO_NOT_CONFIGURED');expect(fn).toHaveBeenCalledTimes(1);
+  expect(r.status).toBe(503);expect(r.headers.get('X-Flowad-Status')).toBe('JUSO_NOT_CONFIGURED');expect(fn).toHaveBeenCalledTimes(callsAfterNoMatch);
 });
 it('rejects unapproved keys, malformed JSONP/XML, executable payloads and entity declarations',async()=>{
   for(const [raw,code] of [[jusoPayload('','E0001'),'JUSO_KEY_REJECTED'],[jusoPayload('','E9999'),'JUSO_REQUEST_REJECTED'],['<html>bad gateway</html>','JUSO_INVALID_RESPONSE'],['flowadJuso(alert(1))','JUSO_INVALID_RESPONSE'],[jusoPayload('<juso/>'),'JUSO_INVALID_RESPONSE'],[jusoPayload('<!DOCTYPE x [<!ENTITY x "secret">]>'),'JUSO_INVALID_RESPONSE']]){

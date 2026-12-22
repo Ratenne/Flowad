@@ -1,10 +1,20 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-import {multiEntryMarkup,multiPreviewMarkup,multiResultMarkup,signedWaypointMessages} from '../dist/tesla-multi.js';
+import {haversineMeters,multiEntryMarkup,multiPreviewMarkup,multiResultMarkup,relayPanelMarkup,signedWaypointMessages} from '../dist/tesla-multi.js';
 import {hasFreshRoadProof,roadVerificationCredential} from '../dist/navigation-readiness.js';
 const fixture={planId:'MOCK_PLAN',mode:'MULTI_STOP',status:'PREVIEW_READY',commandStatus:'COMMAND_NOT_SENT',roundTrip:true,origin:{name:'합성 출발',latitude:35.18,longitude:129.07},stops:[{order:1,kind:'SCENIC_WAYPOINT',name:'합성 풍경',latitude:35.2,longitude:129.2},{order:2,kind:'DESTINATION',name:'합성 목적지',latitude:35.3,longitude:129.3},{order:3,kind:'RETURN',name:'합성 복귀',latitude:35.18,longitude:129.07}]};
-assert.equal(multiEntryMarkup('dyn-test',false),'');assert.match(multiEntryMarkup('dyn-test',true),/data-strategy="WAYPOINTS".*data-tesla-multi-preview/);assert.doesNotMatch(multiEntryMarkup('dyn-test',true),/GPS_ORDERED/);
+assert.equal(multiEntryMarkup('dyn-test',false),'');assert.match(multiEntryMarkup('dyn-test',true),/data-tesla-multi-preview/);assert.doesNotMatch(multiEntryMarkup('dyn-test',true),/GPS_ORDERED/);
+const relayMarkup=relayPanelMarkup({...fixture,strategy:'KR_RELAY',stops:[{order:1,name:'서울역',latitude:37.5546,longitude:126.9716,roadAddress:'서울특별시 중구 한강대로 405',plannedMethod:'C03_ADDRESS'},{order:2,name:'김포공항',latitude:37.5587,longitude:126.7945,roadAddress:null,plannedMethod:'C01_GPS'}],relay:{currentOrder:0,sentOrders:[],completedOrders:[]}});
+assert.match(relayMarkup,/1번 경유지 보내고 코스 시작/);
+assert.match(relayMarkup,/주소 즉시안내\(C03\)/);
+assert.match(relayMarkup,/좌표 전송\(C01\)/);
+assert.match(relayMarkup,/id="relayAutoToggle"/);
+assert.ok(haversineMeters(37.5546,126.9716,37.5546,126.9716)<1);
+assert.ok(haversineMeters(37.5546,126.9716,37.5568,126.9716)>200&&haversineMeters(37.5546,126.9716,37.5568,126.9716)<300);
+assert.match(relayPanelMarkup({...fixture,strategy:'KR_RELAY',stops:[]},{alert:{type:'VEHICLE_ASLEEP',order:1}}),/차량 깨우고 바로 전송/);
+assert.match(relayPanelMarkup({...fixture,strategy:'KR_RELAY',stops:[]},{alert:{type:'ROUTE_NOT_CONFIRMED',order:1}}),/FSD\/오토파일럿/);
+assert.match(relayPanelMarkup({...fixture,strategy:'KR_RELAY',stops:[]},{alert:{type:'C01_GPS',order:1}}),/\[시작\]/);
 const markup=multiPreviewMarkup(fixture,'dyn-test');
 assert.ok(markup.indexOf('합성 풍경')<markup.indexOf('합성 목적지'));assert.ok(markup.indexOf('합성 목적지')<markup.indexOf('합성 복귀'));
 assert.doesNotMatch(markup,/data-multi-send/);assert.doesNotMatch(markup,/35\.18|129\.07|HMAC|MOCK_PLAN/);
@@ -24,7 +34,7 @@ const source=app.slice(app.indexOf(marker));assert(source.startsWith(marker));
 let handler;const calls=[],origin={},course={id:'dyn-test',navigationTicket:'MOCK_ESTIMATED'},resultNode={textContent:'',innerHTML:'',insertAdjacentHTML(_position,value){this.innerHTML+=value;}};
 const output={textContent:'',innerHTML:'',querySelector(){return resultNode;},insertAdjacentHTML(_position,value){this.innerHTML+=value;}};resultNode.querySelector=()=>null;
 const state={integration:'none',location:origin},nodes={'#detailDialog':{addEventListener(_event,callback){handler=callback;}},'#teslaNavigationPreview':output,'#teslaMultiStrategy':{value:'GPS_ORDERED'},'#teslaMultiOrderConfirmed':{checked:true},'#teslaMultiResult':resultNode};
-const context=vm.createContext({$:selector=>nodes[selector],state,navigationBusy:false,navigationPlan:null,navigationOrigin:null,recommendations:[course],navigationErrors:{TICKET_EXPIRED:'추천 유효 시간이 지났어요.'},multiPreviewMarkup,multiResultMarkup,signedWaypointMessages,hasFreshRoadProof,roadVerificationCredential,
+const context=vm.createContext({$:selector=>nodes[selector],state,navigationBusy:false,navigationPlan:null,navigationOrigin:null,recommendations:[course],navigationErrors:{TICKET_EXPIRED:'추천 유효 시간이 지났어요.'},haversineMeters,multiPreviewMarkup,multiResultMarkup,relayPanelMarkup,signedWaypointMessages,hasFreshRoadProof,roadVerificationCredential,teslaCsrf:'MOCK_CSRF',fetch:async()=>({ok:false,status:503,json:async()=>({})}),document:{visibilityState:'visible'},setInterval:()=>1,clearInterval(){},
  routeForDetail:id=>id===course.id?course:null,safeText:String,reopenTeslaWork(){},transferWeatherBlock:()=>null,
  verifyRoad:async r=>{calls.push('verify');r.navigationTicket='MOCK_VERIFIED';r.vehicleTransferAllowed=true;r.roadTicketUntil=Date.now()+295000;return {navigationTicket:'MOCK_VERIFIED'};},
  teslaPost:async(path,body)=>{calls.push({path,body});if(path.endsWith('/preview'))return {...fixture};if(path.endsWith('/dry-run'))return {status:'DRY_RUN_VALIDATED',commandStatus:'COMMAND_NOT_SENT'};throw Error('unexpected endpoint');}
@@ -35,7 +45,7 @@ vm.runInContext(source,context);
 const click=async(selector,dataset={})=>{const button={dataset,disabled:false};await handler({target:{closest:key=>key===selector?button:null}});return button;};
 await click('[data-tesla-multi-preview]',{teslaMultiPreview:'dyn-test'});assert.equal(calls.length,0,'Neutral/Pleos flows must not enter Tesla multi');
 state.integration='tesla';await click('[data-tesla-multi-preview]',{teslaMultiPreview:'dyn-test'});
-assert.equal(calls[0],'verify');assert.equal(calls[1].path,'navigation/multi/preview');assert.equal(calls[1].body.ticket,'MOCK_VERIFIED');assert.equal(calls[1].body.strategy,'WAYPOINTS');assert.equal(context.navigationBusy,false);
+assert.equal(calls[0],'verify');assert.equal(calls[1].path,'navigation/multi/preview');assert.equal(calls[1].body.ticket,'MOCK_VERIFIED');assert.equal(calls[1].body.strategy,undefined);assert.equal(context.navigationBusy,false);
 assert.equal(calls[2].path,'navigation/multi/dry-run');assert.deepEqual(Object.keys(calls[2].body),['planId']);assert.match(resultNode.innerHTML,/차량 명령 미전송/);
 await click('[data-tesla-multi-preview]',{teslaMultiPreview:'dyn-test',strategy:'WAYPOINTS'});
 assert.equal(calls.filter(c=>c==='verify').length,1);

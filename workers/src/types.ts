@@ -77,7 +77,23 @@ export interface Route {
   totalSeconds: number; status: string; provider: string; generatedAt: string;
   geometryStatus: string; terrainStatus: string; warnings: string[];
 }
-export interface Stop extends Coordinate { order: number; kind: string; name: string; navigationText: string;googlePlace?:GooglePlaceReference;googlePlaceMappingIssue?:'GOOGLE_PLACE_IDENTITY_UNVERIFIED' }
+export interface Stop extends Coordinate {
+  order: number; kind: string; name: string; navigationText: string;
+  googlePlace?:GooglePlaceReference;googlePlaceMappingIssue?:'GOOGLE_PLACE_IDENTITY_UNVERIFIED';
+  roadAddress?:string|null; addressSource?:'JUSO_MAP'|'NONE'; plannedMethod?:'C03_ADDRESS'|'C01_GPS';
+}
+export interface RelayLastResult {
+  order: number;
+  method: 'C03_ADDRESS' | 'C01_GPS';
+  routeVerified: boolean;
+  warningCode?: string;
+}
+export interface RelayState {
+  currentOrder: number;
+  sentOrders: number[];
+  completedOrders: number[];
+  lastResult?: RelayLastResult;
+}
 export const destinationBaselineMs=30_000;
 export interface ActiveDestinationObservation {vehicle:string;observedAt:number;destination:Coordinate}
 export type GpsTrialReport='GUIDANCE_STARTED'|'STOP_ADDED'|'DESTINATION_REPLACED'|'PLACE_ONLY'|'ARROW_REQUIRED'|'NO_CHANGE'|'ERROR';
@@ -118,12 +134,13 @@ export interface Plan {
     phase:'READY'|'REVIEW'|'STOPPED'|'COMPLETED'; entries:GpsTrialEntry[];
   };
   multi?: {
-    strategy: 'WAYPOINTS' | 'GPS_ORDERED'; ticket: string; itineraryHash: string;
+    strategy: 'KR_RELAY' | 'WAYPOINTS' | 'GPS_ORDERED'; ticket: string; itineraryHash: string;
     dryRunValidated: boolean; attemptedCommands: number; acceptedCommands: number;
     mappingResults?:Array<{order:number;name:string;status:string;reason?:string;cached?:boolean;searchCalls:number;detailsCalls:number}>;
     totalCommands: number | null;
     proxyState?:import('./tesla-waypoints-proxy').ProxyState;
     diagnostics?:WaypointsCommandDiagnostics;
+    relay?: RelayState;
   };
   roadVerified?: boolean;
   destinationBeforeSend?: 'MATCHED'|'DIFFERENT';

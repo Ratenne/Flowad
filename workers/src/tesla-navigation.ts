@@ -8,8 +8,14 @@ import {assessGooglePlace,googlePlaceCoverage} from './google-place-mapping';
 
 // Evidence pin, not a claim about an operator's installed proxy version.
 export const navigationSdk={repository:'teslamotors/vehicle-command',commit:'0a582da430c4aca6d397fb6cbed5b4d6bb380125',latestTag:'v0.4.1'} as const;
-export const navigationStrategy=z.enum(['WAYPOINTS','GPS_ORDERED']);
+export const navigationStrategy=z.enum(['KR_RELAY','WAYPOINTS','GPS_ORDERED']);
 export type NavigationStrategy=z.infer<typeof navigationStrategy>;
+export function isKoreaCoordinate(point:Coordinate):boolean{
+ return point.latitude>=33.0&&point.latitude<=38.7&&point.longitude>=124.5&&point.longitude<=132.0;
+}
+export function isKoreaItinerary(stops:ReadonlyArray<Coordinate>):boolean{
+ return stops.length>0&&stops.every(isKoreaCoordinate);
+}
 // Flowad's existing signed-ticket limit; the Tesla API maximum is unconfirmed.
 export const maxNavigationStops=16;
 // Internal visit indices are not Tesla's insertion enum. These values are
@@ -53,7 +59,7 @@ export function multiCapabilities(env:Env,stops?:Stop[],proxy?:ProxyState){
 export function requireMultiFeature(env:Env){if(!['dry-run','enabled'].includes(env.TESLA_MULTI_STOP_MODE??''))throw new Failure('MULTI_STOP_FEATURE_DISABLED');}
 export function multiNavigationOutcome(p:Plan){
  if(p.mode!=='MULTI_STOP')return {};
- return {mode:p.mode,stops:p.stops,transport:signedWaypointsTransport,...p.multi?.proxyState,diagnostics:p.multi?.diagnostics,attemptedCommands:p.multi?.attemptedCommands,acceptedCommands:p.multi?.acceptedCommands,totalCommands:p.multi?.totalCommands,
+ return {mode:p.mode,strategy:p.multi?.strategy,...(p.multi?.relay?{relay:p.multi.relay}:{}),stops:p.stops,transport:signedWaypointsTransport,...p.multi?.proxyState,diagnostics:p.multi?.diagnostics,attemptedCommands:p.multi?.attemptedCommands,acceptedCommands:p.multi?.acceptedCommands,totalCommands:p.multi?.totalCommands,
   commandStatus:p.status==='NOT_SENT'?'COMMAND_NOT_SENT':p.status==='API_ACCEPTED'?'COMMAND_API_ACCEPTED':p.status==='SENDING'||['COMMAND_RESULT_UNKNOWN','COMMAND_TIMEOUT'].includes(p.error??'')?'COMMAND_RESULT_UNKNOWN':'COMMAND_REJECTED',
   vehicleNavigationStatus:p.vehicleStatus==='VEHICLE_CONFIRMED'?'VEHICLE_NAVIGATION_CONFIRMED':'VEHICLE_NAVIGATION_NOT_CONFIRMED'};
 }
@@ -94,7 +100,7 @@ function validateStops(stops:Stop[]){
  if(!stops.length||stops.length>maxNavigationStops)throw new Failure('WAYPOINT_LIMIT_EXCEEDED');
  if(stops.some((p,i)=>p.order!==i+1||!Number.isFinite(p.latitude)||!Number.isFinite(p.longitude)||Math.abs(p.latitude)>90||Math.abs(p.longitude)>180))throw new Failure('INVALID_NAVIGATION_ITINERARY');
 }
-export const navigationAdapters:Record<NavigationStrategy,NavigationCommandAdapter>={
+export const navigationAdapters:Record<'WAYPOINTS'|'GPS_ORDERED',NavigationCommandAdapter>={
  WAYPOINTS:{strategy:'WAYPOINTS',command:'navigation_waypoints_request',serialize(stops){
   validateStops(stops);
   const coverage=googlePlaceCoverage(stops);
@@ -110,8 +116,17 @@ export const navigationAdapters:Record<NavigationStrategy,NavigationCommandAdapt
 export function navigationDryRun(stops:Stop[],strategy:NavigationStrategy,env:Env,proxy?:ProxyState){
  requireMultiFeature(env);
  validateStops(stops);
- const coverage=googlePlaceCoverage(stops);
+ const live=env.TESLA_MULTI_STOP_MODE==='enabled'&&env.TESLA_MULTI_STOP_SEND_ENABLED==='true';
  const capabilities=multiCapabilities(env,stops,proxy);
+ if(strategy==='KR_RELAY'){
+  const blockers=live?[]:['DRY_RUN_ONLY'];
+  return {transport:'FLEET_API_REST',proxySupport:'NOT_REQUIRED',status:'DRY_RUN_VALIDATED',scope:'SIGNED_ITINERARY_AND_WIRE_PLAN',
+   commandStatus:'COMMAND_NOT_SENT',vehicleNavigationStatus:'VEHICLE_NAVIGATION_NOT_CONFIRMED',
+   strategy,command:'navigation_request',stopCount:stops.length,attemptedCommands:0,
+   schemaValidated:true,wireRequests:[],commandCount:stops.length,fulfillsSingleRequestGoal:false,
+   canSend:blockers.length===0,blockers,vehicleSupport:'NOT_VERIFIED',capabilities};
+ }
+ const coverage=googlePlaceCoverage(stops);
  const method=capabilities.methods.find(method=>method.strategy===strategy)!;
  const {blockers,proxySupport}=method;
  const proxyMetadata={transport:method.transportStatus,proxySupport,proxyBuild:proxy?.proxyBuild};
@@ -129,7 +144,7 @@ export function navigationDryRun(stops:Stop[],strategy:NavigationStrategy,env:En
 export function requireMultiSend(env:Env,strategy:NavigationStrategy,stops:Stop[]):ReadonlyArray<NavigationWireCommand>{
  requireMultiFeature(env);
  if(env.TESLA_MULTI_STOP_MODE!=='enabled'||env.TESLA_MULTI_STOP_SEND_ENABLED!=='true')throw new Failure('MULTI_STOP_SEND_DISABLED');
- if(strategy!=='WAYPOINTS')throw new Failure('GPS_ORDERED_DISABLED',403);
+ if(strategy!=='WAYPOINTS')throw strategy==='GPS_ORDERED'?new Failure('GPS_ORDERED_DISABLED',403):new Failure('WRONG_NAVIGATION_MODE',400);
  return navigationAdapters[strategy].serialize(stops);
 }
 

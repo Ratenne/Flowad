@@ -7,6 +7,14 @@ import {liveTeslaConfiguration,teslaRequestHeaders,teslaUpstream,virtualAccess,v
 const tokens=z.object({access_token:z.string().min(1),refresh_token:z.string().min(1),expires_in:z.number().int().positive(),scope:z.string().optional()});
 export type TokenResponse=z.infer<typeof tokens>;
 export interface CommandDiagnostics {httpStatus:number;result:boolean|null;reason:string|null}
+export interface DriveStateReading {
+  latitude: number | null;
+  longitude: number | null;
+  activeRouteDestination: string | null;
+  activeRouteLatitude: number | null;
+  activeRouteLongitude: number | null;
+  shiftState: string | null;
+}
 const safeReasons=new Set(['','vehicle unavailable','vehicle offline','vehicle asleep','not supported','invalid_command','not authorized','timeout','could_not_parse','not_implemented']);
 const commandDiagnosticPayload=z.object({
  response:z.object({result:z.unknown().optional(),reason:z.unknown().optional()}).nullish(),error:z.unknown().optional()
@@ -98,6 +106,65 @@ export class TeslaClient {
     if(!/^\/api\/1\/vehicles\/[^/]+\/command\/navigation_gps_request$/.test(path))throw new Failure('UNSUPPORTED_COMMAND');
     return this.sendNavigation(path,body,observe);
   }
+  async sendShareAddress(vin: string, address: string, locale = 'ko-KR') {
+    const path = `/api/1/vehicles/${encodeURIComponent(vin)}/command/navigation_request`;
+    if (this.config.environment === 'LIVE' && !this.config.allowRealVehicleCommands) throw new Failure('COMMAND_PERMISSION_REQUIRED');
+    this.checkVehiclePath(path);
+    const token = await this.access();
+    if (!this.lease.data.commands) throw new Failure('COMMAND_PERMISSION_REQUIRED');
+    const body = {
+      type: 'share_ext_content_raw',
+      locale,
+      timestamp_ms: Date.now(),
+      value: { 'android.intent.extra.TEXT': address }
+    };
+    return this.request(this.config.fleetApiOrigin + path, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }, true);
+  }
+  async sendGpsDestination(vin: string, lat: number, lon: number, order: 0 | 1 | 2 = 0) {
+    const valid = z.object({
+      lat: z.number().min(-90).max(90),
+      lon: z.number().min(-180).max(180),
+      order: z.union([z.literal(0), z.literal(1), z.literal(2)])
+    }).safeParse({ lat, lon, order });
+    if (!valid.success) throw new Failure('INVALID_DESTINATION');
+    const path = `/api/1/vehicles/${encodeURIComponent(vin)}/command/navigation_gps_request`;
+    if (this.config.environment === 'LIVE' && !this.config.allowRealVehicleCommands) throw new Failure('COMMAND_PERMISSION_REQUIRED');
+    this.checkVehiclePath(path);
+    const token = await this.access();
+    if (!this.lease.data.commands) throw new Failure('COMMAND_PERMISSION_REQUIRED');
+    return this.request(this.config.fleetApiOrigin + path, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(valid.data)
+    }, true);
+  }
+  async getDriveState(vin: string): Promise<DriveStateReading> {
+    const raw = await this.get(`/api/1/vehicles/${encodeURIComponent(vin)}/vehicle_data?endpoints=drive_state`);
+    const ds = (raw as { response?: { drive_state?: Record<string, unknown> } } | null)?.response?.drive_state;
+    const asNum = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    const asStr = (v: unknown) => (typeof v === 'string' && v.trim().length > 0 ? v.trim() : null);
+    return {
+      latitude: asNum(ds?.latitude),
+      longitude: asNum(ds?.longitude),
+      activeRouteDestination: asStr(ds?.active_route_destination),
+      activeRouteLatitude: asNum(ds?.active_route_latitude),
+      activeRouteLongitude: asNum(ds?.active_route_longitude),
+      shiftState: asStr(ds?.shift_state)
+    };
+  }
+  async wakeVehicle(vin: string) {
+    const path = `/api/1/vehicles/${encodeURIComponent(vin)}/wake_up`;
+    this.checkVehiclePath(path);
+    const token = await this.access();
+    return this.request(this.config.fleetApiOrigin + path, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` }
+    });
+  }
   async waypointsCommand(path:string,body:unknown,proxy:Awaited<ReturnType<typeof probeWaypointsProxy>>,
     diagnostics:WaypointsCommandDiagnostics,beforeSend?:()=>Promise<void>){
     this.checkVehiclePath(path);
@@ -136,8 +203,8 @@ export class TeslaClient {
       if(observe)observe(commandDiagnostics(status,r.data));
       if(this.env.SAFE_UPSTREAM_DIAGNOSTICS==='true'){
         // Status-only audit. Never log URL (VIN), query, body, code or tokens.
-        const name=path.split('/').at(-1)??'',navigation=['navigation_waypoints_request','navigation_gps_request'].includes(name)?name:'navigation_command';
-        const operation=path.endsWith('/token')?'oauth_token':path==='/api/1/vehicles'?'vehicles':path.endsWith('/vehicle_data_cached')?'reading':path.endsWith('/vehicle_data')?'location':command?navigation:'vehicle_info';
+        const name=path.split('/').at(-1)??'',navigation=['navigation_waypoints_request','navigation_gps_request','navigation_request'].includes(name)?name:'navigation_command';
+        const operation=path.endsWith('/token')?'oauth_token':path==='/api/1/vehicles'?'vehicles':path.endsWith('/vehicle_data_cached')?'reading':path.endsWith('/vehicle_data')?'location':path.endsWith('/wake_up')?'wake_up':command?navigation:'vehicle_info';
         console.info(JSON.stringify({event:'tesla_upstream_http',operation,httpStatus:status}));
       }
       if(status===401||refreshExchange&&status===400&&(r.data as {error?:string}|null)?.error==='invalid_grant'){delete this.lease.data.tokens;this.lease.data.vehicles={};delete this.lease.data.vehicleNames;delete this.lease.data.selected;throw new Failure('REAUTH_REQUIRED');}

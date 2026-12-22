@@ -23,7 +23,65 @@ function coverageMarkup(coverage){
 }
 export function multiEntryMarkup(id,enabled){
  if(!enabled)return '';
- return '<section><button class="button-secondary" data-strategy="WAYPOINTS" data-tesla-multi-preview="'+safe(id)+'">추천 코스 전체 준비</button> <button class="button-secondary" data-copy-stops="'+safe(id)+'">전체 방문 순서 복사</button></section>';
+ return '<section><button class="button-secondary" data-tesla-multi-preview="'+safe(id)+'">추천 코스 전체 준비</button> <button class="button-secondary" data-copy-stops="'+safe(id)+'">전체 방문 순서 복사</button></section>';
+}
+export function haversineMeters(lat1,lon1,lat2,lon2){
+ const rad=Math.PI/180,dLat=(lat2-lat1)*rad,dLon=(lon2-lon1)*rad;
+ const h=Math.sin(dLat/2)**2+Math.cos(lat1*rad)*Math.cos(lat2*rad)*Math.sin(dLon/2)**2;
+ return 6371000*2*Math.asin(Math.sqrt(Math.min(1,h)));
+}
+export function relayPanelMarkup(plan,uiState={}){
+ const stops=Array.isArray(plan?.stops)?plan.stops:[];
+ const relay=plan?.relay??{currentOrder:0,sentOrders:[],completedOrders:[]};
+ const currentOrder=relay.currentOrder||0;
+ const completed=new Set(relay.completedOrders??[]);
+ const last=relay.lastResult??null;
+ const sendingOrder=uiState.sendingOrder??null;
+ const autoEnabled=!!uiState.autoEnabled;
+ const alert=uiState.alert??null;
+ const busy=sendingOrder!==null;
+ const nextStop=currentOrder===0?stops[0]:stops.find(s=>s.order>currentOrder);
+ const cta=nextStop
+  ?'<button type="button" class="button-primary relay-primary-btn" data-relay-send="'+safe(nextStop.order)+'"'+(busy?' disabled':'')+'>'+(currentOrder===0?'1번 경유지 보내고 코스 시작':'다음 경유지 보내기 ('+safe(nextStop.order)+'/'+safe(stops.length)+': '+safe(nextStop.name)+')')+'</button>'
+  :'<p class="relay-complete">마지막 경유지까지 전송했습니다.</p>';
+ let alertHtml='';
+ if(alert?.type==='VEHICLE_ASLEEP'){
+  alertHtml='<div id="relayAlert" class="relay-alert relay-alert-warn" role="alert"><p>차량이 절전 상태입니다.</p><button type="button" class="button-primary" data-relay-wake-send="'+safe(alert.order)+'"'+(busy?' disabled':'')+'>차량 깨우고 바로 전송</button></div>';
+ }else if(alert?.type==='ROUTE_NOT_CONFIRMED'){
+  alertHtml='<div id="relayAlert" class="relay-alert relay-alert-warn" role="alert"><p>전송은 완료되었으나 경로 변경이 즉시 확인되지 않았습니다. FSD/오토파일럿 활성화 중에는 원격 목적지 변경이 제한될 수 있습니다.</p></div>';
+ }else if(alert?.type==='C01_GPS'){
+  alertHtml='<div id="relayAlert" class="relay-alert relay-alert-info" role="status"><p>도로명 주소가 없어 좌표로 전송했습니다. 차량 화면에서 [시작]을 눌러주세요.</p></div>';
+ }else if(alert?.type==='ERROR'){
+  alertHtml='<div id="relayAlert" class="relay-alert relay-alert-warn" role="alert"><p>'+safe(alert.message||'전송에 실패했습니다. 잠시 후 다시 시도해 주세요.')+'</p></div>';
+ }
+ const rows=stops.map(stop=>{
+  const isAddress=stop.plannedMethod==='C03_ADDRESS'||!!stop.roadAddress;
+  const methodBadge=isAddress?'<span class="relay-badge relay-badge-c03">주소 즉시안내(C03)</span>':'<span class="relay-badge relay-badge-c01">좌표 전송(C01)</span>';
+  let statusText='대기',statusClass='relay-status-pending';
+  if(sendingOrder===stop.order){statusText='전송 중';statusClass='relay-status-sending';}
+  else if(completed.has(stop.order)){statusText='완료';statusClass='relay-status-done';}
+  else if(currentOrder===stop.order&&last?.order===stop.order){
+   if(last.method==='C01_GPS'){statusText='차량 확인 필요(GPS)';statusClass='relay-status-warn';}
+   else if(last.routeVerified){statusText='안내 중(확인됨)';statusClass='relay-status-ok';}
+   else if(last.warningCode==='ROUTE_NOT_CONFIRMED'){statusText='경로 미확인(FSD 등)';statusClass='relay-status-warn';}
+   else{statusText='안내 중(확인됨)';statusClass='relay-status-ok';}
+  }
+  const addressText=stop.roadAddress?safe(stop.roadAddress):'주소 없음 · GPS 좌표 전송';
+  return '<li class="relay-stop-row" data-relay-order="'+safe(stop.order)+'">'+
+   '<div class="relay-stop-info"><strong>'+safe(stop.order)+'. '+safe(stop.name)+'</strong>'+
+   '<p class="relay-stop-address">'+addressText+'</p>'+
+   '<div class="relay-stop-badges">'+methodBadge+' <span class="relay-badge '+statusClass+'">'+statusText+'</span></div></div>'+
+   '<button type="button" class="button-secondary relay-send-btn" data-relay-send="'+safe(stop.order)+'"'+(busy?' disabled':'')+'>보내기</button></li>';
+ }).join('');
+ const pollText=uiState.lastPollText?'<small class="relay-poll-note">'+safe(uiState.lastPollText)+'</small>':'';
+ return '<section class="relay-panel" data-strategy="KR_RELAY">'+
+  '<h4>Tesla 구간 릴레이 (한국 내비)</h4>'+
+  '<p>출발 · '+safe(plan?.origin?.name??'차량 현재 위치')+'</p>'+
+  '<div class="relay-primary-action">'+cta+'</div>'+
+  '<label class="relay-auto-toggle"><input type="checkbox" id="relayAutoToggle"'+(autoEnabled?' checked':'')+'> 도착 시 자동 다음 경유지 전송 (250m 이내 · 15초 확인)</label>'+
+  pollText+alertHtml+
+  '<ol class="relay-stop-list">'+rows+'</ol>'+
+  '</section>';
 }
 export function multiPreviewMarkup(plan,courseId){
  const mapping=plan.strategy==='WAYPOINTS'&&!plan.googlePlaceCoverage?.complete&&plan.mappingConfigured?'<button class="button-secondary" data-map-places>확인하지 못한 장소 다시 확인</button>':'';

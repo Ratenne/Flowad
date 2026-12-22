@@ -17,7 +17,7 @@ async function ticket(env=e(),roundTrip=true,status='ROAD_ROUTED'){
  const points=itinerary(roundTrip).map(p=>({...p,googlePlace:{id:"SyntheticID"+Math.round(p.latitude*100),source:"GOOGLE_PLACES" as const,verifiedAt:new Date().toISOString(),identityConfirmed:true as const,location:{latitude:p.latitude,longitude:p.longitude},matchedPoint:{latitude:p.latitude,longitude:p.longitude,name:p.name}}})),legs=points.slice(1).map((_,i)=>({fromOrder:i,toOrder:i+1,distanceKm:1,durationSeconds:60,geometry:null}));
  return issue('dyn-synthetic-multi',finish(points,{legs,status,provider:'SYNTHETIC TEST ONLY',geometryStatus:'NOT_AVAILABLE'},0,'UNAVAILABLE',[]),env.NAVIGATION_TICKET_SECRET);
 }
-async function prepared(){const env=e(),a=await authenticated({},env),t=await ticket(env),r=await a.post('navigation/multi/preview',{ticket:t});expect(r.status).toBe(200);return {...a,t,plan:await r.json() as {planId:string;stops:unknown[]}};}
+async function prepared(){const env=e(),a=await authenticated({},env),t=await ticket(env),r=await a.post('navigation/multi/preview',{ticket:t,strategy:'WAYPOINTS'});expect(r.status).toBe(200);return {...a,t,plan:await r.json() as {planId:string;stops:unknown[]}};}
 it.each([true,false])('keeps every signed visit, repeated coordinates and return (%s)',async roundTrip=>{
  const env=e(),provider=external(()=>{throw Error('No vehicle or road HTTP allowed');}),a=await authenticated({},env);
  const r=await a.post('navigation/multi/preview',{ticket:await ticket(env,roundTrip),strategy:'WAYPOINTS'});

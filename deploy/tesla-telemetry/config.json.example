@@ -1,0 +1,27 @@
+{
+  "host": "0.0.0.0",
+  "port": 443,
+  "log_level": "info",
+  "json_log_enable": true,
+  "namespace": "flowad_telemetry",
+  "reliable_ack": true,
+  "reliable_ack_sources": {
+    "V": "flowad_webhook"
+  },
+  "records": {
+    "V": ["flowad_webhook"]
+  },
+  "tls": {
+    "ca_file": "/etc/fleet-telemetry/ca.pem",
+    "server_cert": "/etc/fleet-telemetry/server.pem",
+    "server_key": "/etc/fleet-telemetry/server.key"
+  },
+  "dispatch": {
+    "flowad_webhook": {
+      "type": "webhook",
+      "url": "http://127.0.0.1:8088/telemetry-ingest",
+      "batch_size": 1,
+      "flush_interval_ms": 500
+    }
+  }
+}

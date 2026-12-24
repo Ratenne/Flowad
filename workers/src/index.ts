@@ -11,18 +11,20 @@ import {keepaliveCron,runRoadKeepalive} from './road-keepalive';
 import {waypointsActions} from './tesla-waypoints-trial';
 import {navMatrix} from './lab/navMatrix';
 import {mountCustomCourseApi} from './custom-course';
+import {teslaTelemetry} from './tesla-telemetry';
 const methods:Record<string,'GET'|'POST'>={
   ...recommendationMethods,'/api/charging/recommendations':'POST',
   '/api/location/address':'POST','/api/location/map-config':'GET',
   '/api/places/search':'POST','/api/courses/custom':'POST',
-  ...Object.fromEntries(['status','callback','authorize','resume','disconnect','vehicles','select','reading','location','navigation/preview','navigation/destination/preview','navigation/send','navigation/confirm','navigation/multi/preview','navigation/multi/dry-run','navigation/multi/send','navigation/multi/confirm','navigation/multi/map-places','navigation/relay/send','navigation/relay/current',
+  '/api/internal/tesla/telemetry':'POST',
+  ...Object.fromEntries(['status','callback','authorize','resume','disconnect','vehicles','select','reading','location','navigation/preview','navigation/destination/preview','navigation/send','navigation/confirm','navigation/multi/preview','navigation/multi/dry-run','navigation/multi/send','navigation/multi/confirm','navigation/multi/map-places','navigation/relay/send','navigation/relay/current','navigation/relay/toggle-auto','navigation/relay/clear',
    // ...['status','prepare','send','report','stop','reset'].map(action=>'navigation/gps-trial/'+action),
    ...['waypoints','waypoints-trial'].flatMap(surface=>waypointsActions.map(action=>'navigation/'+surface+'/'+action))].map(p=>['/api/tesla/'+p,p==='status'||p==='callback'||p==='navigation/relay/current'?'GET':'POST'])) as Record<string,'GET'|'POST'>
 };
 export const app=createApiApp(methods);
 mountRecommendationApi(app);
 mountCustomCourseApi(app);
-app.route('/api/tesla',tesla);app.route('/api/charging',charging);app.route('/api/location',locations);app.route('/api/lab/nav-matrix',navMatrix);
+app.route('/api/tesla',tesla);app.route('/api/charging',charging);app.route('/api/location',locations);app.route('/api/lab/nav-matrix',navMatrix);app.route('/api/internal/tesla/telemetry',teslaTelemetry);
 export default {
   async fetch(request:Request,env:Env,ctx:ExecutionContext){
     const u=new URL(request.url),prefix=env.API_PREFIX??'';

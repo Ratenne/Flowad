@@ -6,8 +6,9 @@ import type {Lease} from './repository';
 import {configured,TeslaClient,type DriveStateReading} from './tesla-client';
 import {Failure,now} from './utils';
 import {commandAcceptance,isKoreaItinerary,multiCapabilities,verifiedNavigationItinerary,navigationDryRun,requireMultiFeature,requireMultiSend,dispatchNavigation} from './tesla-navigation';
-import {lookupBestKoreanAddress} from './juso-address';
+import {resolveDetailedRoadAddress} from './juso-address';
 import {reverseGeocodeKakao} from './kakao-local';
+import {clearActiveRelay,getActiveRelayByVin,setActiveRelayAuto,upsertActiveRelay} from './relay-store';
 import {googlePlaceCoverage} from './google-place-mapping';
 import {mapGooglePlace,googlePlacesPolicy} from './google-places';
 import {resolve,addGoogleMappings} from './tickets';
@@ -60,20 +61,18 @@ export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
   if(strategy!=='KR_RELAY'&&!trusted.roadVerified)throw new Failure('ROAD_VERIFICATION_REQUIRED');
   if(strategy==='KR_RELAY'){
    const kakaoKey=c.env.KAKAO_REST_API_KEY?.trim();
-   const jusoKey=c.env.JUSO_MAP_API_KEY?.trim();
-   const jusoReady=!!jusoKey&&/^[A-Za-z0-9._+/=-]+$/.test(jusoKey);
    const stops=await Promise.all(trusted.stops.map(async stop=>{
     const preserved=stop.roadAddress?.trim()||null;
     if(preserved){
-     return {...stop,roadAddress:preserved,addressSource:'SEARCH' as const,plannedMethod:'C03_ADDRESS' as const};
+     return {...stop,roadAddress:preserved,addressSource:stop.addressSource??('SEARCH' as const),plannedMethod:'C03_ADDRESS' as const};
     }
     const kakaoMatch=kakaoKey?await reverseGeocodeKakao(stop.latitude,stop.longitude,kakaoKey).catch(()=>null):null;
     if(kakaoMatch?.label){
      return {...stop,roadAddress:kakaoMatch.label,addressSource:'KAKAO_LOCAL' as const,plannedMethod:'C03_ADDRESS' as const};
     }
-    const match=jusoReady?await lookupBestKoreanAddress(jusoKey,stop.latitude,stop.longitude).catch(()=>null):null;
-    const roadAddress=match?.label?.trim()||null;
-    const addressSource:'JUSO_MAP'|'NONE'=roadAddress?'JUSO_MAP':'NONE';
+    const match=await resolveDetailedRoadAddress(c.env,stop.latitude,stop.longitude).catch(()=>({roadAddress:null,addressSource:'NONE' as const}));
+    const roadAddress=match.roadAddress?.trim()||null;
+    const addressSource=roadAddress?match.addressSource:('NONE' as const);
     const plannedMethod:'C03_ADDRESS'|'C01_GPS'=roadAddress?'C03_ADDRESS':'C01_GPS';
     return {...stop,roadAddress,addressSource,plannedMethod};
    }));
@@ -101,12 +100,17 @@ export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
    const s=authenticated(c);
    if(c.env.TESLA_MULTI_STOP_MODE!=='enabled'||c.env.TESLA_MULTI_STOP_SEND_ENABLED!=='true')throw new Failure('MULTI_STOP_SEND_DISABLED');
    const input=relaySendInput.parse(await c.req.json());
-   const vehicleId=deps.selected(s),p=s.plan;
-   if(!p||p.id!==input.planId||p.expires<=now()||p.vehicle!==vehicleId)throw new Failure('PLAN_EXPIRED');
-   if(p.mode!=='MULTI_STOP'||p.multi?.strategy!=='KR_RELAY'||!p.multi.relay)throw new Failure('WRONG_NAVIGATION_MODE');
-   const stop=p.stops.find(st=>st.order===input.order);
+   const vehicleId=deps.selected(s),vin=s.vehicles[vehicleId];
+   const sessionPlan=s.plan&&s.plan.id===input.planId&&s.plan.expires>now()&&s.plan.vehicle===vehicleId&&s.plan.mode==='MULTI_STOP'&&s.plan.multi?.strategy==='KR_RELAY'&&s.plan.multi.relay?s.plan:undefined;
+   const persisted=sessionPlan?null:await getActiveRelayByVin(c.env,vin);
+   if(!sessionPlan&&(!persisted||persisted.planId!==input.planId)){
+    if(s.plan&&s.plan.id===input.planId&&(s.plan.mode!=='MULTI_STOP'||s.plan.multi?.strategy!=='KR_RELAY'))throw new Failure('WRONG_NAVIGATION_MODE');
+    throw new Failure('PLAN_EXPIRED');
+   }
+   const stops=sessionPlan?sessionPlan.stops:persisted!.stops;
+   const stop=stops.find(st=>st.order===input.order);
    if(!stop)throw new Failure('INVALID_DESTINATION');
-   const vin=s.vehicles[vehicleId],client=new TeslaClient(c.env,l),vehiclePath='/api/1/vehicles/'+encodeURIComponent(vin);
+   const client=new TeslaClient(c.env,l),vehiclePath='/api/1/vehicles/'+encodeURIComponent(vin);
    await client.access();if(!s.commands)throw new Failure('COMMAND_PERMISSION_REQUIRED');
    if(input.wakeIfAsleep===true){
     await client.wakeVehicle(vin);
@@ -155,18 +159,50 @@ export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
     routeVerified=didDriveStateChange(null,afterDriveState);
     if(!routeVerified)warningCode='ROUTE_NOT_CONFIRMED';
    }
-   const relay=p.multi.relay;
+   const relay=sessionPlan?sessionPlan.multi!.relay!:{
+    currentOrder:persisted!.currentOrder,
+    sentOrders:[...persisted!.sentOrders],
+    completedOrders:[...persisted!.completedOrders],
+    ...(persisted!.lastResult?{lastResult:persisted!.lastResult}:{})
+   };
    if(relay.currentOrder>0&&relay.currentOrder!==input.order&&!relay.completedOrders.includes(relay.currentOrder)){
     relay.completedOrders.push(relay.currentOrder);
    }
    relay.currentOrder=input.order;
    if(!relay.sentOrders.includes(input.order))relay.sentOrders.push(input.order);
    relay.lastResult={order:input.order,method,routeVerified,...(warningCode?{warningCode}:{})};
-   p.status='API_ACCEPTED';p.pending=false;p.attempted=input.order;delete p.error;
-   p.multi.attemptedCommands++;p.multi.acceptedCommands++;
-   const nextOrder=p.stops.find(st=>st.order>input.order)?.order??null;
-   return c.json({planId:p.id,order:input.order,method,roadAddress:stop.roadAddress??null,routeVerified,
-    ...(warningCode?{warningCode}:{}),nextOrder,driveState:afterDriveState,relay});
+   if(sessionPlan){
+    sessionPlan.status='API_ACCEPTED';sessionPlan.pending=false;sessionPlan.attempted=input.order;delete sessionPlan.error;
+    sessionPlan.multi!.attemptedCommands++;sessionPlan.multi!.acceptedCommands++;
+   }
+   const nextOrder=stops.find(st=>st.order>input.order)?.order??null;
+   const existingPersisted=persisted??await getActiveRelayByVin(c.env,vin);
+   const autoRelayEnabled=existingPersisted&&existingPersisted.planId===input.planId?existingPersisted.autoRelayEnabled:true;
+   const courseName=existingPersisted&&existingPersisted.planId===input.planId?existingPersisted.courseName:stops.map(st=>st.name).join(' · ');
+   await upsertActiveRelay(c.env,{
+    vin,
+    sessionKey:l.key,
+    planId:input.planId,
+    courseName,
+    stops,
+    currentOrder:relay.currentOrder,
+    sentOrders:relay.sentOrders,
+    completedOrders:relay.completedOrders,
+    autoRelayEnabled:nextOrder?autoRelayEnabled:false,
+    status:nextOrder?'ACTIVE':'COMPLETED',
+    lastResult:relay.lastResult??null,
+    arrivalStreak:0,
+    updatedAt:now()
+   });
+   if(c.env.TELEMETRY_HOSTNAME?.trim()){
+    if(nextOrder&&autoRelayEnabled){
+     await client.configureFleetTelemetry(vin).catch(()=>console.warn(JSON.stringify({event:'telemetry_config_failed'})));
+    }else if(!nextOrder){
+     await client.deleteFleetTelemetry(vin).catch(()=>console.warn(JSON.stringify({event:'telemetry_delete_failed'})));
+    }
+   }
+   return c.json({planId:input.planId,order:input.order,method,roadAddress:stop.roadAddress??null,routeVerified,
+    ...(warningCode?{warningCode}:{}),nextOrder,autoRelayEnabled:nextOrder?autoRelayEnabled:false,driveState:afterDriveState,relay});
   }catch(e){
    const error=e instanceof Failure?e:e instanceof z.ZodError||e instanceof SyntaxError?new Failure('INVALID_REQUEST'):new Failure('SERVICE_UNAVAILABLE',503);
    return c.json({ok:false,error:error.code,code:error.code},error.status);
@@ -175,11 +211,65 @@ export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
  tesla.get('/navigation/relay/current',async c=>{
   const s=deps.lease(c).data,p=s.plan;
   const selectedVehicle=s.tokens&&s.selected&&Object.hasOwn(s.vehicles,s.selected)?s.selected:undefined;
-  if(!selectedVehicle||!p||p.expires<=now()||p.vehicle!==selectedVehicle||p.mode!=='MULTI_STOP'||p.multi?.strategy!=='KR_RELAY'||!p.multi.relay){
+  if(!selectedVehicle)return c.json({active:false});
+  const vin=s.vehicles[selectedVehicle];
+  const persisted=await getActiveRelayByVin(c.env,vin);
+  if(persisted){
+   return c.json({
+    active:true,
+    planId:persisted.planId,
+    courseName:persisted.courseName,
+    stops:persisted.stops,
+    relay:{
+     currentOrder:persisted.currentOrder,
+     sentOrders:persisted.sentOrders,
+     completedOrders:persisted.completedOrders,
+     ...(persisted.lastResult?{lastResult:persisted.lastResult}:{})
+    },
+    autoRelayEnabled:persisted.autoRelayEnabled,
+    status:persisted.status,
+    updatedAt:persisted.updatedAt
+   });
+  }
+  if(!p||p.expires<=now()||p.vehicle!==selectedVehicle||p.mode!=='MULTI_STOP'||p.multi?.strategy!=='KR_RELAY'||!p.multi.relay){
    return c.json({active:false});
   }
   const courseName=p.stops.map(st=>st.name).join(' · ');
-  return c.json({active:true,planId:p.id,courseName,stops:p.stops,relay:p.multi.relay,expiresAt:p.expires});
+  return c.json({active:true,planId:p.id,courseName,stops:p.stops,relay:p.multi.relay,autoRelayEnabled:true,status:'ACTIVE',expiresAt:p.expires});
+ });
+ tesla.post('/navigation/relay/toggle-auto',async c=>{
+  const l=deps.lease(c);
+  try{
+   const s=authenticated(c);
+   const input=z.object({enabled:z.boolean()}).strict().parse(await c.req.json());
+   const vin=s.vehicles[deps.selected(s)];
+   await setActiveRelayAuto(c.env,vin,input.enabled);
+   if(c.env.TELEMETRY_HOSTNAME?.trim()){
+    const client=new TeslaClient(c.env,l);
+    if(input.enabled)await client.configureFleetTelemetry(vin).catch(()=>console.warn(JSON.stringify({event:'telemetry_config_failed'})));
+    else await client.deleteFleetTelemetry(vin).catch(()=>console.warn(JSON.stringify({event:'telemetry_delete_failed'})));
+   }
+   return c.json({ok:true,autoRelayEnabled:input.enabled});
+  }catch(e){
+   const error=e instanceof Failure?e:e instanceof z.ZodError||e instanceof SyntaxError?new Failure('INVALID_REQUEST'):new Failure('SERVICE_UNAVAILABLE',503);
+   return c.json({ok:false,error:error.code,code:error.code},error.status);
+  }
+ });
+ tesla.post('/navigation/relay/clear',async c=>{
+  const l=deps.lease(c);
+  try{
+   const s=authenticated(c);
+   const vin=s.vehicles[deps.selected(s)];
+   await clearActiveRelay(c.env,vin,'CANCELLED');
+   if(s.plan?.mode==='MULTI_STOP'&&s.plan.multi?.strategy==='KR_RELAY')delete s.plan;
+   if(c.env.TELEMETRY_HOSTNAME?.trim()){
+    await new TeslaClient(c.env,l).deleteFleetTelemetry(vin).catch(()=>console.warn(JSON.stringify({event:'telemetry_delete_failed'})));
+   }
+   return c.json({ok:true,status:'CANCELLED'});
+  }catch(e){
+   const error=e instanceof Failure?e:e instanceof z.ZodError||e instanceof SyntaxError?new Failure('INVALID_REQUEST'):new Failure('SERVICE_UNAVAILABLE',503);
+   return c.json({ok:false,error:error.code,code:error.code},error.status);
+  }
  });
  tesla.post('/navigation/multi/map-places',operation(async c=>{
   const input=planInput.extend({order:z.number().int().min(1).max(16)}).parse(await c.req.json()),p=await plan(c,input.planId);

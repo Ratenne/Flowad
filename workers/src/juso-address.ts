@@ -1,5 +1,7 @@
 import proj4 from 'proj4';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
+import type { Env } from './types';
+import { httpsBase } from './utils';
 
 // Coordinate search used by the official Juso map SDK (checked 2026-11-16).
 // This is the map service's JSONP/XML protocol, not addrLinkApi's keyword search.
@@ -115,4 +117,90 @@ export async function lookupBestKoreanAddress(key: string, latitude: number, lon
   const found = nearby.find(Boolean);
   if (found) return { label: found.label, type: 'NEARBY_ADDRESS', source: 'JUSO_MAP' };
   return lookupNominatimAddress(latitude, longitude);
+}
+
+export type DetailedAddressResult = {
+  roadAddress: string | null;
+  addressSource: 'JUSO_MAP' | 'JUSO_SNAPPED' | 'NONE';
+};
+
+const detailedCache = new Map<string, { value: DetailedAddressResult; expiresAt: number }>();
+const detailedCacheTtlMs = 30 * 60 * 1000;
+const detailedCacheMax = 500;
+
+function hasBuildingNumber(label: string): boolean {
+  return /\d+(?:-\d+)?(?:\s|$)/.test(label);
+}
+
+function writeDetailedCache(key: string, value: DetailedAddressResult) {
+  detailedCache.set(key, { value, expiresAt: Date.now() + detailedCacheTtlMs });
+  if (detailedCache.size > detailedCacheMax) {
+    const oldest = detailedCache.keys().next().value;
+    if (oldest !== undefined) detailedCache.delete(oldest);
+  }
+}
+
+async function osrmNearestCoord(roadRoutingUrl: string, lat: number, lon: number): Promise<{ lat: number; lon: number } | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const u = new URL(roadRoutingUrl);
+    const base = u.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(u.hostname) ? u.origin : httpsBase(roadRoutingUrl);
+    const url = `${base}/nearest/v1/driving/${encodeURIComponent(lon)},${encodeURIComponent(lat)}?number=1`;
+    const response = await fetch(url, { redirect: 'manual', signal: controller.signal });
+    if (!response.ok) return null;
+    const data = await response.json().catch(() => null) as { code?: string; waypoints?: Array<{ location?: unknown }> } | null;
+    if (data?.code !== 'Ok' || !Array.isArray(data.waypoints) || !data.waypoints.length) return null;
+    const loc = data.waypoints[0]?.location;
+    if (!Array.isArray(loc) || loc.length !== 2) return null;
+    const snappedLon = Number(loc[0]);
+    const snappedLat = Number(loc[1]);
+    if (!Number.isFinite(snappedLat) || !Number.isFinite(snappedLon) || Math.abs(snappedLat) > 90 || Math.abs(snappedLon) > 180) return null;
+    return { lat: snappedLat, lon: snappedLon };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function resolveDetailedRoadAddress(env: Env, lat: number, lon: number): Promise<DetailedAddressResult> {
+  const key = env.JUSO_MAP_API_KEY?.trim();
+  if (!key || !/^[A-Za-z0-9._+/=-]+$/.test(key)) {
+    return { roadAddress: null, addressSource: 'NONE' };
+  }
+  const cacheKey = `${lat.toFixed(5)},${lon.toFixed(5)}`;
+  const cached = detailedCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
+  const exact = await lookupJusoAddress(key, lat, lon).catch(() => null);
+  const exactLabel = exact?.label?.trim() || null;
+  if (exactLabel && hasBuildingNumber(exactLabel)) {
+    const result: DetailedAddressResult = { roadAddress: exactLabel, addressSource: 'JUSO_MAP' };
+    writeDetailedCache(cacheKey, result);
+    return result;
+  }
+
+  if (env.ROAD_ROUTING_URL) {
+    const snappedCoord = await osrmNearestCoord(env.ROAD_ROUTING_URL, lat, lon);
+    if (snappedCoord) {
+      const snapped = await lookupJusoAddress(key, snappedCoord.lat, snappedCoord.lon).catch(() => null);
+      const snappedLabel = snapped?.label?.trim() || null;
+      if (snappedLabel) {
+        const result: DetailedAddressResult = { roadAddress: snappedLabel, addressSource: 'JUSO_SNAPPED' };
+        writeDetailedCache(cacheKey, result);
+        return result;
+      }
+    }
+  }
+
+  if (exactLabel) {
+    const result: DetailedAddressResult = { roadAddress: exactLabel, addressSource: 'JUSO_MAP' };
+    writeDetailedCache(cacheKey, result);
+    return result;
+  }
+
+  const empty: DetailedAddressResult = { roadAddress: null, addressSource: 'NONE' };
+  writeDetailedCache(cacheKey, empty);
+  return empty;
 }

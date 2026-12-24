@@ -15,7 +15,10 @@ const teslaRelayMarkup=relayPanelMarkup({...fixture,strategy:'KR_RELAY',stops:[{
 assert.doesNotMatch(teslaRelayMarkup,/id="relayAutoToggle"/);
 assert.match(teslaRelayMarkup,/차량 브라우저에서는 경유지 도착 후/);
 const resumeMarkup=relayResumeBannerMarkup({planId:'P1',courseName:'서울 드라이브',stops:[{order:1,name:'서울역'},{order:2,name:'김포공항'}],currentOrder:1});
-assert.match(resumeMarkup,/진행 중인 코스 이어가기 · 다음: 2번 경유지 보내기 \(김포공항\)/);
+assert.match(resumeMarkup,/진행 중인 드라이브 코스: 서울 드라이브 · 1\/2 안내 중/);
+assert.match(resumeMarkup,/다음 경유지 바로 보내기 \(2\/2: 김포공항\)/);
+assert.match(resumeMarkup,/백그라운드 자동 전환 ON/);
+assert.match(resumeMarkup,/코스 종료/);
 assert.match(resumeMarkup,/min-height:52px/);
 assert.ok(haversineMeters(37.5546,126.9716,37.5546,126.9716)<1);
 assert.ok(haversineMeters(37.5546,126.9716,37.5568,126.9716)>200&&haversineMeters(37.5546,126.9716,37.5568,126.9716)<300);

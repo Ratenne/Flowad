@@ -324,7 +324,7 @@ function renderDetail(id){const r=routeForDetail(id);if(!r)return;detailId=id;
   $('#detailContent').innerHTML=`<header class="detail-top"><h2>${safeText(r.name)}</h2><button class="dialog-close" data-close-detail aria-label="코스 상세 닫기">${icon('close')}</button></header><div class="detail-scroll"><ol class="timeline">${r.waypoints.map(p=>`<li><b>${safeText(p.name)}</b></li>`).join('')}</ol><p id="savedRouteStatus" role="status"></p><button class="button-secondary" data-saved-recalculate="${id}">이 코스 다시 계산</button><button class="button-secondary" data-saved-departure="${id}">출발 위치 선택</button></div><footer class="detail-footer"><button class="detail-save saved" data-save="${id}" aria-pressed="true">${icon('bookmark')}저장됨</button></footer>`;
   return;
  }
- const min=courseMinutes(r),ep=evPlan(r);const departure=departureTimestamp($('#departure').value),arrivals=arrivalTimes(r,departure);const stops=r.spots.map((s,i)=>{const time=Number.isFinite(arrivals[i])?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(arrivals[i])):'재계산 후 안내';const kind=r.route?.points[i]?.type,label=({ORIGIN:'출발',RETURN:'복귀',DESTINATION:'최종 목적지'})[kind]||'경유 '+i;return `<li><small>${time} · ${label}</small><b>${safeText(s[0])}</b><p>${safeText(s[1])}</p></li>`}).join('');
+ const min=courseMinutes(r),ep=evPlan(r);const departure=departureTimestamp($('#departure').value),arrivals=arrivalTimes(r,departure);const stops=r.spots.map((s,i)=>{const time=Number.isFinite(arrivals[i])?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(arrivals[i])):'재계산 후 안내';const pt=r.route?.points[i],kind=pt?.type,label=({ORIGIN:'출발',RETURN:'복귀',DESTINATION:'최종 목적지'})[kind]||'경유 '+i;const roadAddr=pt?.roadAddress?`<p class="stop-road-address">${safeText(pt.roadAddress)}</p>`:'';return `<li><small>${time} · ${label}</small><b>${safeText(s[0])}</b>${roadAddr}<p>${safeText(s[1])}</p></li>`}).join('');
 $('#detailContent').innerHTML=`<header class="detail-top"><div><p class="overline">${safeText(r.area)} · COURSE DETAIL</p><h2>${safeText(r.name)}</h2><p>${r.tags.join(' · ')}</p></div><button class="dialog-close" data-close-detail aria-label="코스 상세 닫기">${icon('close')}</button></header><div class="detail-scroll"><div><div class="detail-metrics"><div><span>코스 예상</span><strong>${timeText(min)}</strong></div><div><span>도로 거리</span><strong>약 ${r.km}km · ${r.route?.status==='ROAD_ROUTED'?'도로 경로':'추정'}</strong></div></div><h3 class="detail-section-title">이 길을 고른 이유</h3><ul class="detail-reasons">${(r.apiReasons||reasons(r)).slice(0,4).map(t=>`<li>${safeText(t)}</li>`).join('')}</ul>${state.vehicle==='ev'?`<div class="ev-box"><strong>${icon('bolt')}${evText(ep)}</strong>${ep.source} · 배터리 ${ep.battery}% · 예상 잔여 ${Number.isFinite(ep.remaining)?Math.round(ep.remaining):'미제공'}km · 예비 ${$('#reserve').value}%<br>충전소 정보는 별도 확인이 필요합니다. 실제 호환성·운영 상태와 충전 시간은 미확인입니다.<br><button class="button-secondary" data-mock-chargers="${r.id}">모의 충전소 확인</button><p id="mockChargingResult"></p></div>`:''}</div><div><h3 class="detail-section-title" style="margin-top:0">이렇게 다녀와요</h3><ol class="timeline">${stops}</ol><p class="detail-notice">${r.route?.status==='ROAD_ROUTED'?'실제 도로 연결을 확인했어요. 현재 통행·주차와 소요 시간은 달라질 수 있어요.':'거리·시간은 추정이에요. 선택한 코스의 도로 확인이 필요해요.'}<br>${r.route?.status==='ROAD_ROUTED'?'전체 경로는 도로 제공자의 거리와 예상 시간입니다. 차량 통행 가능 여부와 도착 시간은 바뀔 수 있습니다.':'실제 도로 연결은 아직 확인 전입니다.'} 미리보기에서 전체 코스와 방문 순서를 확인할 수 있어요.</p></div>${connectionSection(r,state.integration,!!window.FlowadNative?.postMessage,state.teslaConnected,state.teslaNavigationGranted,state.integration==='tesla'?state.teslaVehicleName:state.nativeVehicleName)}</div><footer class="detail-footer"><button class="detail-save ${saved.has(id)?'saved':''}" data-save="${id}" aria-pressed="${saved.has(id)}">${icon('bookmark')}${saved.has(id)?'저장됨':'저장하기'}</button><button class="button-secondary" data-drive-detail="${id}">주행 화면 미리보기${icon('arrow')}</button></footer>`;
  if(state.integration==='tesla'&&state.teslaConnected&&state.teslaNavigationGranted&&state.teslaMultiEnabled)$('#detailContent #teslaNavigationPreview')?.insertAdjacentHTML('beforebegin',multiEntryMarkup(id,true));
  // if(state.integration==='tesla'&&state.teslaGpsTrialAvailable)$('#detailContent .navigation-panel')?.insertAdjacentHTML('beforeend',gpsTrialEntry(id));
@@ -908,7 +908,20 @@ async function readTeslaStatus(){
   button.hidden=connected;$('#teslaList').hidden=!connected||d.vehicleCount===1;$('#teslaDisconnect').hidden=!connected;$('#teslaLocation').hidden=!connected;$('#teslaReading').hidden=!state.teslaVehicleName;
   $('#teslaLocation').textContent=state.teslaLocationGranted?'차량 위치 조회':'차량 위치 권한 연결';
   renderConnectedVehicle();
-  if(d.activeRelay)syncActiveRelayFromServer(d.activeRelay);
+  if(connected&&d.selectedVehicle){
+   try{
+    const curRes=await fetch('./api/tesla/navigation/relay/current',{cache:'no-store'});
+    if(curRes.ok){
+     const curData=await curRes.json();
+     if(curData?.active)syncActiveRelayFromServer(curData);
+     else clearActiveRelay();
+    }else if(d.activeRelay)syncActiveRelayFromServer(d.activeRelay);
+    else renderRelayResumeBanner();
+   }catch{
+    if(d.activeRelay)syncActiveRelayFromServer(d.activeRelay);
+    else renderRelayResumeBanner();
+   }
+  }else if(d.activeRelay)syncActiveRelayFromServer(d.activeRelay);
   else renderRelayResumeBanner();
   if(changed&&!navigationBusy&&!navigationPlan&&state.integration==='tesla'&&detailId&&$('#detailDialog').open)renderDetail(detailId);
   return d;
@@ -1461,6 +1474,7 @@ function saveActiveRelay(data){
    stops:data.stops,
    currentOrder:data.currentOrder??data.relay?.currentOrder??0,
    completedOrders:data.completedOrders??data.relay?.completedOrders??[],
+   autoRelayEnabled:data.autoRelayEnabled!==false,
    expiresAt:data.expiresAt??Math.floor(Date.now()/1000)+12*3600
   }));
  }catch{}
@@ -1473,7 +1487,7 @@ function clearActiveRelay(){
 }
 function syncActiveRelayFromServer(active){
  if(!active?.planId||!Array.isArray(active.stops)||!active.stops.length)return;
- saveActiveRelay({planId:active.planId,courseName:active.courseName,stops:active.stops,relay:active.relay,expiresAt:active.expiresAt});
+ saveActiveRelay({planId:active.planId,courseName:active.courseName,stops:active.stops,relay:active.relay,autoRelayEnabled:active.autoRelayEnabled,expiresAt:active.expiresAt});
 }
 function renderRelayResumeBanner(){
  const banner=$('#relayResumeBanner');
@@ -1485,7 +1499,47 @@ function renderRelayResumeBanner(){
 }
 $('#relayResumeBanner')?.addEventListener('click',async e=>{
  const clearBtn=e.target.closest('[data-resume-relay-clear]');
- if(clearBtn){clearActiveRelay();return;}
+ if(clearBtn){
+  if(savedRelayUi.busy)return;
+  savedRelayUi={...savedRelayUi,busy:true};
+  renderRelayResumeBanner();
+  try{
+   if(!teslaCsrf)await teslaStatus();
+   await fetch('./api/tesla/navigation/relay/clear',{method:'POST',headers:{'X-CSRF-Token':teslaCsrf},cache:'no-store'}).catch(()=>{});
+  }finally{
+   clearActiveRelay();
+  }
+  return;
+ }
+ const toggleAutoBtn=e.target.closest('[data-resume-relay-toggle-auto]');
+ if(toggleAutoBtn){
+  if(savedRelayUi.busy)return;
+  const saved=loadActiveRelay();
+  if(!saved)return;
+  const nextEnabled=saved.autoRelayEnabled===false;
+  savedRelayUi={...savedRelayUi,busy:true,message:'설정 변경 중…'};
+  renderRelayResumeBanner();
+  try{
+   if(!teslaCsrf)await teslaStatus();
+   const r=await fetch('./api/tesla/navigation/relay/toggle-auto',{
+    method:'POST',
+    headers:{'X-CSRF-Token':teslaCsrf,'Content-Type':'application/json'},
+    body:JSON.stringify({enabled:nextEnabled}),
+    cache:'no-store'
+   });
+   if(r.ok){
+    savedRelayUi={busy:false,asleepOrder:null,message:nextEnabled?'백그라운드 자동 전환을 켰어요.':'백그라운드 자동 전환을 껐어요.'};
+    saveActiveRelay({...saved,autoRelayEnabled:nextEnabled});
+   }else{
+    savedRelayUi={busy:false,asleepOrder:null,message:'자동 전환 설정을 변경하지 못했어요.'};
+    renderRelayResumeBanner();
+   }
+  }catch{
+   savedRelayUi={busy:false,asleepOrder:null,message:'네트워크 오류로 설정을 변경하지 못했어요.'};
+   renderRelayResumeBanner();
+  }
+  return;
+ }
  const sendBtn=e.target.closest('[data-resume-relay-send]');
  const wakeBtn=e.target.closest('[data-resume-relay-wake]');
  if((!sendBtn&&!wakeBtn)||savedRelayUi.busy)return;

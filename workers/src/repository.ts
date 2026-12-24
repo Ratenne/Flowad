@@ -16,7 +16,10 @@ export class Sessions {
   }
   async open(id: string): Promise<Lease> {
     if (!/^[\w-]{43}$/.test(id)) throw new Failure('NOT_CONNECTED');
-    const key = await hash(id), owner = nonce();
+    return this.openByKey(await hash(id));
+  }
+  async openByKey(key: string): Promise<Lease> {
+    const owner = nonce();
     const row = await this.env.DB.prepare('UPDATE sessions SET lock_owner=?,lock_until=? WHERE id=? AND expires_at>? AND lock_until<? RETURNING ciphertext')
       .bind(owner, now()+120, key, now(), now()).first<{ciphertext: string}>();
     if (!row) {

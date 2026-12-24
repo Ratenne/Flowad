@@ -54,6 +54,10 @@ export interface Env {
   NAVER_MAP_KEY_ID?: string;
   NAVER_MAP_KEY_PARAMETER?: string;
   NAVER_MAP_GEOCODING_ENABLED?: string;
+  TELEMETRY_WEBHOOK_SECRET?: string;
+  TELEMETRY_HOSTNAME?: string;
+  TELEMETRY_PORT?: string;
+  TELEMETRY_CA_CERT?: string;
   ALLOWED_ORIGINS: string;
   FRONTEND_URL: string;
   API_PREFIX?: string;
@@ -72,6 +76,7 @@ export interface Point extends Coordinate {
   order: number; type: string; name: string; source: string;
   verification: string; originalSnapDistanceMeters: number | null;
   roadAddress?: string;
+  addressSource?: 'JUSO_MAP' | 'JUSO_SNAPPED' | 'KAKAO_LOCAL' | 'SEARCH' | 'USER_SELECTED' | 'NONE';
 }
 export interface Leg { fromOrder: number; toOrder: number; distanceKm: number; durationSeconds: number; geometry: Coordinate[] | null }
 export interface Route {
@@ -82,7 +87,7 @@ export interface Route {
 export interface Stop extends Coordinate {
   order: number; kind: string; name: string; navigationText: string;
   googlePlace?:GooglePlaceReference;googlePlaceMappingIssue?:'GOOGLE_PLACE_IDENTITY_UNVERIFIED';
-  roadAddress?:string|null; addressSource?:'JUSO_MAP'|'KAKAO_LOCAL'|'SEARCH'|'USER_SELECTED'|'NONE'; plannedMethod?:'C03_ADDRESS'|'C01_GPS';
+  roadAddress?:string|null; addressSource?:'JUSO_MAP'|'JUSO_SNAPPED'|'KAKAO_LOCAL'|'SEARCH'|'USER_SELECTED'|'NONE'; plannedMethod?:'C03_ADDRESS'|'C01_GPS';
 }
 export interface RelayLastResult {
   order: number;

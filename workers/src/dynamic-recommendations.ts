@@ -7,6 +7,7 @@ import {finish,point} from './routing';
 import {issueCourseCredentials} from './tickets';
 import {battery,type Input} from './recommendations';
 import {attachStoredGooglePlace} from './google-place-mapping';
+import {resolveDetailedRoadAddress} from './juso-address';
 export const dynamicPolicy=Object.freeze({candidates:20,beamWidth:14,routeChecks:5,results:5,tableMs:8000,totalMs:110000,maxSnapMeters:100,maxDetour:4});
 // Discovery estimates only: never represented as road connectivity or geometry.
 export const discoveryPolicy=Object.freeze({distanceFactor:1.3,speedKmh:45});
@@ -173,6 +174,14 @@ export async function generate(r:Input,env:Env,signal?:AbortSignal){
   routePoints[routePoints.length-1]={...routePoints.at(-1)!,type:'DESTINATION'};
   if(roundTrip)routePoints.push({...returnPoint});
   routePoints.forEach((p,i)=>p.order=i);
+  if(env.JUSO_MAP_API_KEY?.trim()){
+   await Promise.all(routePoints.map(async p=>{
+    if(p.type!=='SCENIC_WAYPOINT'&&p.type!=='DESTINATION')return;
+    const resolved=await resolveDetailedRoadAddress(env,p.latitude,p.longitude).catch(()=>null);
+    if(resolved?.roadAddress){p.roadAddress=resolved.roadAddress;p.addressSource=resolved.addressSource;}
+    else{p.addressSource='NONE';}
+   }));
+  }
   const legs=routePoints.slice(1).map((_,i)=>{const a=plan.indices[i-1]??0,b=plan.indices[i]??end;return {fromOrder:i,toOrder:i+1,distanceKm:table.distances[a][b]/1000,durationSeconds:Math.ceil(table.durations[a][b]),geometry:null};});
   const route:Route=finish(routePoints,{legs,status:'ESTIMATED_NOT_ROAD_ROUTED',provider:'GEOGRAPHIC_ESTIMATE',geometryStatus:'NOT_AVAILABLE'},pois.length*(r.walking===false?600:1200),'UNAVAILABLE',[
    '거리·시간은 직선거리 보정 기반 추정입니다. 실제 도로 연결·진입·주차는 확인되지 않았습니다.',
@@ -190,7 +199,7 @@ export async function generate(r:Input,env:Env,signal?:AbortSignal){
    latitude:pois[0].latitude,longitude:pois[0].longitude,score:evaluation.score,scoreComponents:evaluation.components,scoreStatus:'METADATA_ESTIMATE',
    reasons:['현재 위치 주변 POI와 추정 이동시간으로 구성했어요.',`정차 ${route.stopSeconds/60}분을 별도로 반영했어요.`,...warnings],
    estimatedRoundTripKm:route.distanceKm,estimatedMinutes:Math.ceil(route.totalSeconds/60),drivingMinutes:Math.ceil(route.drivingSeconds/60),stopMinutes:route.stopSeconds/60,
-   waypoints:pois.map(p=>({id:p.id,name:p.name,latitude:p.latitude,longitude:p.longitude,accessLatitude:p.access_latitude,accessLongitude:p.access_longitude,accessStatus:p.access_status,accessKind:p.access_kind,description:p.description??'',source:p.provider,sourceUpdatedAt:p.source_updated_at})),
+   waypoints:pois.map((p,i)=>{const rp=routePoints[i+1];return {id:p.id,name:p.name,latitude:p.latitude,longitude:p.longitude,accessLatitude:p.access_latitude,accessLongitude:p.access_longitude,accessStatus:p.access_status,accessKind:p.access_kind,description:p.description??'',source:p.provider,sourceUpdatedAt:p.source_updated_at,...(rp?.roadAddress?{roadAddress:rp.roadAddress}:{}),...(rp?.addressSource?{addressSource:rp.addressSource}:{})};}),
    origin:routePoints[0],scenicWaypoints:routePoints.filter(p=>p.type==='SCENIC_WAYPOINT'),destination:routePoints.find(p=>p.type==='DESTINATION'),returnPoint:roundTrip?routePoints.at(-1):null,
    distanceTimeStatus:route.status,batteryStatus:status,vehicleTransferAllowed:false,vehicleTransferCondition:'ROAD_VERIFICATION_THEN_EXPLICIT_USER_APPROVAL_REQUIRED',
    dataSource:{course:sources.join(' + '),distanceTime:route.provider,weather:(r.courseWeather?.[id]??r.weather)?.source??'예시 날씨',weatherObservedAt:(r.courseWeather?.[id]??r.weather)?.observedAt??null,generatedAt:route.generatedAt,attribution:'© OpenStreetMap contributors (ODbL); 한국관광공사 TourAPI (해당 자료)'},

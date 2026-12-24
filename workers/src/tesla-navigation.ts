@@ -78,7 +78,7 @@ export function orderedNavigationStops(points:Point[]):Stop[]{
  if(!destination||!['DESTINATION','RETURN'].includes(points.at(-1)!.type))throw new Failure('INVALID_NAVIGATION_ITINERARY');
  // The car starts at its own location. RETURN stays, even at ORIGIN's coordinates.
  // Repeated visits are intentional; never deduplicate coordinates or names.
- return points.slice(1).map(p=>({order:p.order,kind:p.type,name:p.name,latitude:p.latitude,longitude:p.longitude,navigationText:`${p.latitude},${p.longitude}`,...(p.googlePlace?{googlePlace:p.googlePlace}:{}),...(p.googlePlaceMappingIssue?{googlePlaceMappingIssue:p.googlePlaceMappingIssue}:{}),...(p.roadAddress?{roadAddress:p.roadAddress}:{})}));
+ return points.slice(1).map(p=>({order:p.order,kind:p.type,name:p.name,latitude:p.latitude,longitude:p.longitude,navigationText:`${p.latitude},${p.longitude}`,...(p.googlePlace?{googlePlace:p.googlePlace}:{}),...(p.googlePlaceMappingIssue?{googlePlaceMappingIssue:p.googlePlaceMappingIssue}:{}),...(p.roadAddress?{roadAddress:p.roadAddress}:{}),...(p.addressSource?{addressSource:p.addressSource}:{})}));
 }
 export function hasValidCustomAddresses(courseId:string,stops:ReadonlyArray<Stop>):boolean{
  if(!courseId.startsWith('dyn-custom-')||!stops.length)return false;

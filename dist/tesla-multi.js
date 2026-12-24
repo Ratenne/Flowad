@@ -67,7 +67,7 @@ export function relayPanelMarkup(plan,uiState={}){
    else if(last.warningCode==='ROUTE_NOT_CONFIRMED'){statusText='경로 미확인(FSD 등)';statusClass='relay-status-warn';}
    else{statusText='안내 중(확인됨)';statusClass='relay-status-ok';}
   }
-  const addressText=stop.roadAddress?safe(stop.roadAddress):'주소 없음 · GPS 좌표 전송';
+  const addressText=stop.roadAddress?safe(stop.roadAddress)+(stop.addressSource==='JUSO_SNAPPED'?' <small>(도로 스냅 보강)</small>':''):'주소 없음 · GPS 좌표 전송';
   return '<li class="relay-stop-row" data-relay-order="'+safe(stop.order)+'">'+
    '<div class="relay-stop-info"><strong>'+safe(stop.order)+'. '+safe(stop.name)+'</strong>'+
    '<p class="relay-stop-address">'+addressText+'</p>'+
@@ -90,17 +90,21 @@ export function relayPanelMarkup(plan,uiState={}){
 export function relayResumeBannerMarkup(saved,uiState={}){
  if(!saved||!saved.planId||!Array.isArray(saved.stops)||!saved.stops.length)return '';
  const cur=saved.currentOrder||0;
+ const total=saved.stops.length;
  const next=cur===0?saved.stops[0]:saved.stops.find(s=>s.order>cur);
  if(!next)return '';
  const busy=!!uiState.busy;
+ const autoOn=saved.autoRelayEnabled!==false;
  const alertHtml=uiState.asleepOrder
   ?'<div style="margin-top:8px"><p style="margin:0 0 6px">차량이 절전 상태입니다.</p><button type="button" class="button-primary" style="min-height:52px;width:100%" data-resume-relay-wake="'+safe(uiState.asleepOrder)+'"'+(busy?' disabled':'')+'>차량 깨우고 바로 전송</button></div>'
   :(uiState.message?'<p style="margin:6px 0 0;font-size:.9em">'+safe(uiState.message)+'</p>':'');
  return '<div style="padding:12px;border-radius:12px;border:1px solid rgba(228,179,139,.45);background:rgba(228,179,139,.1);margin-bottom:12px">'+
-  '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">'+
-  '<strong style="font-size:.92em">진행 중인 코스 · '+safe(saved.courseName||'직접 구성 코스')+'</strong>'+
-  '<button type="button" class="button-secondary" data-resume-relay-clear aria-label="진행 중인 코스 닫기" style="min-height:36px;padding:4px 10px">닫기</button></div>'+
-  '<button type="button" class="button-primary" style="min-height:52px;width:100%" data-resume-relay-send="'+safe(next.order)+'"'+(busy?' disabled':'')+'>진행 중인 코스 이어가기 · 다음: '+safe(next.order)+'번 경유지 보내기 ('+safe(next.name)+')</button>'+
+  '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">'+
+  '<strong style="font-size:.92em">진행 중인 드라이브 코스: '+safe(saved.courseName||'직접 구성 코스')+' · '+safe(cur)+'/'+safe(total)+' 안내 중</strong>'+
+  '<div style="display:flex;gap:6px;align-items:center">'+
+  '<button type="button" class="button-secondary" data-resume-relay-toggle-auto aria-pressed="'+(autoOn?'true':'false')+'" style="min-height:36px;padding:4px 10px"'+(busy?' disabled':'')+'>백그라운드 자동 전환 '+(autoOn?'ON':'OFF')+'</button>'+
+  '<button type="button" class="button-secondary" data-resume-relay-clear aria-label="코스 종료" style="min-height:36px;padding:4px 10px"'+(busy?' disabled':'')+'>코스 종료</button></div></div>'+
+  '<button type="button" class="button-primary" style="min-height:52px;width:100%" data-resume-relay-send="'+safe(next.order)+'"'+(busy?' disabled':'')+'>다음 경유지 바로 보내기 ('+safe(next.order)+'/'+safe(total)+': '+safe(next.name)+')</button>'+
   alertHtml+'</div>';
 }
 export function multiPreviewMarkup(plan,courseId){

@@ -2,7 +2,10 @@ import {it,expect,vi} from 'vitest';
 import {authenticated,call,config,external,json} from './helpers';
 import {point,finish} from '../src/routing';
 import {issue} from '../src/tickets';
-import {jusoAddressUrl} from '../src/juso-address';
+import {jusoAddressUrl,resolveDetailedRoadAddress} from '../src/juso-address';
+import {getActiveRelayByVin,upsertActiveRelay} from '../src/relay-store';
+import {Sessions} from '../src/repository';
+import {now} from '../src/utils';
 import live from '../../deploy/tesla-waypoints-proxy/config/live.json';
 const {oauthAudience:AUDIENCE}=live;
 
@@ -145,4 +148,129 @@ it('allows custom KR_RELAY courses with valid roadAddress even when ESTIMATED_NO
   const badPreviewRes=await a.post('navigation/multi/preview',{ticket:estNoAddr});
   expect(badPreviewRes.status).toBe(400);
   expect(await badPreviewRes.json()).toMatchObject({error:'ROAD_VERIFICATION_REQUIRED'});
+});
+
+async function hmacHex(secret:string,body:string){
+  const enc=new TextEncoder();
+  const key=await crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const sig=new Uint8Array(await crypto.subtle.sign('HMAC',key,enc.encode(body)));
+  return Array.from(sig,b=>b.toString(16).padStart(2,'0')).join('');
+}
+
+it('falls back to OSRM /nearest when Juso omits building number',async()=>{
+  const env=envConfig({ROAD_ROUTING_URL:'https://osrm.test'});
+  let jusoCalls=0;
+  external(url=>{
+    if(url===jusoAddressUrl){
+      jusoCalls++;
+      return jusoCalls===1
+        ?makeJusoResponse('대구광역시 수성구 팔현길')
+        :makeJusoResponse('대구광역시 수성구 팔현길 88-23');
+    }
+    if(url.startsWith('https://osrm.test/nearest/v1/driving/')){
+      return json({code:'Ok',waypoints:[{location:[128.6719,35.8687]}]});
+    }
+    throw Error('Unexpected url: '+url);
+  });
+  const res=await resolveDetailedRoadAddress(env,35.86811,128.67111);
+  expect(res).toEqual({roadAddress:'대구광역시 수성구 팔현길 88-23',addressSource:'JUSO_SNAPPED'});
+  expect(jusoCalls).toBe(2);
+});
+
+it('persists active_relays in D1, restores after session plan loss, toggles auto and clears',async()=>{
+  const env=envConfig({JUSO_MAP_API_KEY:undefined});
+  const a=await authenticated({},env);
+  const t=await makeTicket(env);
+  const preview=await(await a.post('navigation/multi/preview',{ticket:t})).json() as {planId:string};
+  external(url=>{
+    if(url.endsWith('/command/navigation_gps_request'))return json({response:{result:true}});
+    throw Error('Unexpected url: '+url);
+  });
+  const sendRes=await a.post('navigation/relay/send',{planId:preview.planId,order:1});
+  expect(sendRes.status).toBe(200);
+
+  // Drop in-session plan to simulate cookie/plan expiration.
+  const lease=await new Sessions(env).open(a.id);
+  delete lease.data.plan;
+  await lease.save(true);
+
+  const cur=await call('/api/tesla/navigation/relay/current',undefined,{headers:a.headers,env});
+  expect(cur.status).toBe(200);
+  expect(await cur.json()).toMatchObject({active:true,planId:preview.planId,autoRelayEnabled:true,relay:{currentOrder:1}});
+
+  const toggle=await a.post('navigation/relay/toggle-auto',{enabled:false});
+  expect(toggle.status).toBe(200);
+  expect(await toggle.json()).toMatchObject({ok:true,autoRelayEnabled:false});
+
+  const cleared=await a.post('navigation/relay/clear',{});
+  expect(cleared.status).toBe(200);
+  const afterClear=await call('/api/tesla/navigation/relay/current',undefined,{headers:a.headers,env});
+  expect(await afterClear.json()).toMatchObject({active:false});
+});
+
+it('verifies HMAC, applies guards, detects 2-hit arrival within 250m and advances via C03',async()=>{
+  const secret='telemetry-test-secret-0123456789';
+  const env=envConfig({TELEMETRY_WEBHOOK_SECRET:secret,JUSO_MAP_API_KEY:undefined});
+  const a=await authenticated({},env);
+  const lease=await new Sessions(env).open(a.id);
+  const sessionKey=lease.key;
+  await lease.save(true);
+
+  await upsertActiveRelay(env,{
+    vin:'TEST-VIN',
+    sessionKey,
+    planId:crypto.randomUUID(),
+    courseName:'테스트 코스',
+    stops:[
+      {order:1,kind:'SCENIC_WAYPOINT',name:'경유1',latitude:35.86876,longitude:128.67192,navigationText:'35.86876,128.67192',roadAddress:'대구광역시 수성구 팔현길 88-23'},
+      {order:2,kind:'DESTINATION',name:'목적지',latitude:35.87500,longitude:128.68000,navigationText:'35.875,128.68',roadAddress:'대구광역시 수성구 달구벌대로 2500'}
+    ],
+    currentOrder:1,
+    sentOrders:[1],
+    completedOrders:[],
+    autoRelayEnabled:true,
+    status:'ACTIVE',
+    lastResult:{order:1,method:'C03_ADDRESS',routeVerified:true},
+    arrivalStreak:0,
+    updatedAt:now()
+  });
+
+  const postTelemetry=async(payload:Record<string,unknown>,sigOverride?:string)=>{
+    const raw=JSON.stringify(payload);
+    const sig=sigOverride??await hmacHex(secret,raw);
+    return call('/api/internal/tesla/telemetry',payload,{env,headers:{'X-Flowad-Telemetry-Signature':sig}});
+  };
+
+  // Invalid signature
+  const badSig=await postTelemetry({vin:'TEST-VIN',lat:35.86876,lon:128.67192,accuracyMeters:5,gpsState:true,timestampMs:Date.now()},'0'.repeat(64));
+  expect(badSig.status).toBe(401);
+
+  // Guard: gpsState false
+  const noGps=await postTelemetry({vin:'TEST-VIN',lat:35.86876,lon:128.67192,accuracyMeters:5,gpsState:false,timestampMs:Date.now()});
+  expect(await noGps.json()).toMatchObject({action:'IGNORED',reason:'GPS_STATE_INACTIVE'});
+
+  // Guard: accuracy > 20m
+  const lowAcc=await postTelemetry({vin:'TEST-VIN',lat:35.86876,lon:128.67192,accuracyMeters:25,gpsState:true,timestampMs:Date.now()});
+  expect(await lowAcc.json()).toMatchObject({action:'IGNORED',reason:'ACCURACY_TOO_LOW'});
+
+  // Guard: stale > 60s
+  const stale=await postTelemetry({vin:'TEST-VIN',lat:35.86876,lon:128.67192,accuracyMeters:5,gpsState:true,timestampMs:Date.now()-90_000});
+  expect(await stale.json()).toMatchObject({action:'IGNORED',reason:'STALE_PACKET'});
+
+  // Hit 1 inside 250m -> streak=1
+  const h1=await postTelemetry({vin:'TEST-VIN',lat:35.8688,lon:128.6719,accuracyMeters:5,gpsState:true,timestampMs:Date.now()});
+  expect(await h1.json()).toMatchObject({action:'STREAK_INCREMENTED',arrivalStreak:1});
+
+  // Hit 2 inside 250m -> advances to stop 2 via C03
+  let shareCalls=0;
+  external(url=>{
+    if(url.endsWith('/command/navigation_request')){shareCalls++;return json({response:{result:true}});}
+    throw Error('Unexpected url: '+url);
+  });
+  const h2=await postTelemetry({vin:'TEST-VIN',lat:35.8688,lon:128.6719,accuracyMeters:5,gpsState:true,timestampMs:Date.now()});
+  expect(await h2.json()).toMatchObject({action:'ADVANCED',order:2,method:'C03_ADDRESS',nextOrder:null});
+  expect(shareCalls).toBe(1);
+
+  const saved=await getActiveRelayByVin(env,'TEST-VIN');
+  expect(saved).toMatchObject({currentOrder:2,sentOrders:[1,2],completedOrders:[1],arrivalStreak:0});
 });

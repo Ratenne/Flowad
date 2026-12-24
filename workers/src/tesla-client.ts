@@ -197,6 +197,45 @@ export class TeslaClient {
       headers: { Authorization: `Bearer ${token}` }
     });
   }
+  async configureFleetTelemetry(vin: string): Promise<{ skipped?: boolean; data?: unknown }> {
+    const hostname = this.env.TELEMETRY_HOSTNAME?.trim();
+    if (!hostname) return { skipped: true };
+    const port = Number(this.env.TELEMETRY_PORT || 443);
+    const ca = this.env.TELEMETRY_CA_CERT?.trim();
+    const token = await this.access();
+    const path = '/api/1/vehicles/fleet_telemetry_config';
+    const body = {
+      vins: [vin],
+      config: {
+        hostname,
+        port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : 443,
+        ...(ca ? { ca } : {}),
+        fields: {
+          Location: { interval_seconds: 10, minimum_delta: 50 },
+          GpsState: { interval_seconds: 10 },
+          GpsAccuracyMeters: { interval_seconds: 10 }
+        },
+        alert_types: []
+      }
+    };
+    const data = await this.request(this.config.fleetApiOrigin + path, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    return { data };
+  }
+  async deleteFleetTelemetry(vin: string): Promise<{ skipped?: boolean; data?: unknown }> {
+    if (!this.env.TELEMETRY_HOSTNAME?.trim()) return { skipped: true };
+    const path = `/api/1/vehicles/${encodeURIComponent(vin)}/fleet_telemetry_config`;
+    this.checkVehiclePath(path);
+    const token = await this.access();
+    const data = await this.request(this.config.fleetApiOrigin + path, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    return { data };
+  }
   async waypointsCommand(path:string,body:unknown,proxy:Awaited<ReturnType<typeof probeWaypointsProxy>>,
     diagnostics:WaypointsCommandDiagnostics,beforeSend?:()=>Promise<void>){
     this.checkVehiclePath(path);

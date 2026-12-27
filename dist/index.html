@@ -399,13 +399,14 @@
         <form id="customPlaceForm" style="margin-top:12px">
           <label for="customPlaceQuery">장소명 · 도로명/지번 주소</label>
           <div style="display:flex;gap:8px;margin-top:6px">
-            <input id="customPlaceQuery" type="search" minlength="2" maxlength="150" placeholder="예: 서울역, 양평 두물머리, 한강대로 405" required style="flex:1">
+            <input id="customPlaceQuery" type="search" minlength="2" maxlength="2000" placeholder="예: 서울역, 한강대로 405 또는 네이버 지도 경로 붙여넣기" required style="flex:1">
             <button type="submit" class="button-secondary">검색</button>
           </div>
           <p id="customPlaceStatus" class="settings-note" role="status" aria-live="polite"></p>
         </form>
         <div id="customPlaceResults" class="city-choices" style="margin-top:8px"></div>
         <h3 style="margin-top:18px">선택한 경유지 (<span id="customStopsCount">0</span>/15)</h3>
+        <button id="customDropFirstStop" type="button" class="button-secondary" hidden style="margin-top:6px">첫 번째 지점(출발지) 제외</button>
         <ol id="customStopsList" class="timeline"></ol>
         <label class="setting-row" for="customRoundTrip" style="margin-top:12px"><span>코스 형태</span><select id="customRoundTrip">
             <option value="round">출발지로 돌아오는 왕복</option>

@@ -1,4 +1,5 @@
 import { searchNaverAddress } from './naver-map.js';
+import { parseSharedRouteText } from './naver-route-parser.js';
 
 const safe = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
 
@@ -18,6 +19,7 @@ export function initCustomCourseModal({
   const resultsEl = $('#customPlaceResults');
   const stopsListEl = $('#customStopsList');
   const stopsCountEl = $('#customStopsCount');
+  const dropFirstBtn = $('#customDropFirstStop');
   const roundTripEl = $('#customRoundTrip');
   const originStatusEl = $('#customOriginStatus');
   const setOriginBtn = $('#customSetOrigin');
@@ -43,23 +45,28 @@ export function initCustomCourseModal({
   function syncApply() {
     const origin = getOrigin();
     const hasOrigin = !!(origin && Number.isFinite(origin.lat) && Number.isFinite(origin.lng));
-    applyBtn.disabled = busy || !hasOrigin || selectedStops.length === 0;
+    const hasFailed = selectedStops.some(s => s.geocodeFailed);
+    if (dropFirstBtn) dropFirstBtn.hidden = selectedStops.length < 2;
+    applyBtn.disabled = busy || !hasOrigin || selectedStops.length === 0 || hasFailed;
     stopsCountEl.textContent = String(selectedStops.length);
     if (!hasOrigin) hintEl.textContent = '출발 위치를 먼저 설정해 주세요.';
     else if (!selectedStops.length) hintEl.textContent = '장소를 1개 이상 추가하세요.';
+    else if (hasFailed) hintEl.textContent = '좌표를 찾지 못한 지점이 있습니다. 수정하거나 삭제해 주세요.';
     else hintEl.textContent = `${selectedStops.length}개 장소로 코스를 구성합니다.`;
   }
 
   function renderStops() {
     if (!selectedStops.length) {
-      stopsListEl.innerHTML = '<li><small>아직 추가된 장소가 없습니다. 위 검색창에서 장소를 찾아 추가하세요.</small></li>';
+      stopsListEl.innerHTML = '<li><small>아직 추가된 장소가 없습니다. 위 검색창에서 장소를 찾아 추가하거나 네이버 지도 경로를 붙여넣으세요.</small></li>';
       syncApply();
       return;
     }
     stopsListEl.innerHTML = selectedStops.map((stop, index) => {
       const label = index === selectedStops.length - 1 ? '최종 목적지' : `경유 ${index + 1}`;
       const addr = stop.address ? `<p>${safe(stop.address)}</p>` : '';
-      return `<li><small>${label}</small><b>${safe(stop.name)}</b>${addr}<div style="display:flex;gap:6px;margin-top:6px"><button type="button" class="button-secondary" data-stop-action="up" data-stop-index="${index}"${index === 0 ? ' disabled' : ''}>↑</button><button type="button" class="button-secondary" data-stop-action="down" data-stop-index="${index}"${index === selectedStops.length - 1 ? ' disabled' : ''}>↓</button><button type="button" class="button-secondary" data-stop-action="remove" data-stop-index="${index}">삭제</button></div></li>`;
+      const warning = stop.geocodeFailed ? '<p style="color:#ffb4a2;font-size:.86em;margin-top:4px">⚠ 좌표 확인 실패 · 수정 또는 삭제 필요</p>' : '';
+      const editBtn = stop.geocodeFailed ? `<button type="button" class="button-secondary" data-stop-action="edit" data-stop-index="${index}">다시 검색</button>` : '';
+      return `<li><small>${label}</small><b>${safe(stop.name)}</b>${addr}${warning}<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">${editBtn}<button type="button" class="button-secondary" data-stop-action="up" data-stop-index="${index}"${index === 0 ? ' disabled' : ''}>↑</button><button type="button" class="button-secondary" data-stop-action="down" data-stop-index="${index}"${index === selectedStops.length - 1 ? ' disabled' : ''}>↓</button><button type="button" class="button-secondary" data-stop-action="remove" data-stop-index="${index}">삭제</button></div></li>`;
     }).join('');
     syncApply();
   }
@@ -76,10 +83,117 @@ export function initCustomCourseModal({
     }).join('');
   }
 
+  async function geocodeStopText(text, origin) {
+    try {
+      const naverHits = await searchNaverAddress(text);
+      if (naverHits.length) {
+        const hit = naverHits[0];
+        return {
+          name: hit.name,
+          latitude: hit.latitude,
+          longitude: hit.longitude,
+          address: hit.address || text,
+          placeId: undefined,
+          geocodeFailed: false,
+          rawQuery: text
+        };
+      }
+    } catch {
+      // Fall back to backend search.
+    }
+    try {
+      const body = {
+        query: text,
+        ...(origin && Number.isFinite(origin.lat) && Number.isFinite(origin.lng)
+          ? { latitude: origin.lat, longitude: origin.lng }
+          : {})
+      };
+      const res = await fetch('./api/places/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        cache: 'no-store'
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const hit = Array.isArray(data?.results) ? data.results[0] : null;
+        if (hit && Number.isFinite(hit.latitude) && Number.isFinite(hit.longitude)) {
+          return {
+            name: hit.name || text,
+            latitude: hit.latitude,
+            longitude: hit.longitude,
+            address: hit.address || text,
+            placeId: hit.source === 'GOOGLE_PLACES' ? hit.id : undefined,
+            geocodeFailed: false,
+            rawQuery: text
+          };
+        }
+      }
+    } catch {
+      // Leave unresolved so the user can edit or delete.
+    }
+    return {
+      name: text,
+      latitude: null,
+      longitude: null,
+      address: text,
+      geocodeFailed: true,
+      rawQuery: text
+    };
+  }
+
+  async function importSharedRoute(parsed) {
+    if (busy || !parsed?.stops?.length) return;
+    const remaining = 15 - selectedStops.length;
+    if (remaining <= 0) {
+      toast('경유지는 최대 15개까지 추가할 수 있어요.');
+      return;
+    }
+    const targets = parsed.stops.slice(0, remaining);
+    const truncated = parsed.stops.length > targets.length;
+    busy = true;
+    searchResults = [];
+    renderResults();
+    statusEl.textContent = `네이버 지도 경로 ${targets.length}개 지점의 좌표를 확인하고 있어요…`;
+    syncApply();
+    try {
+      const origin = getOrigin();
+      const resolved = await Promise.all(targets.map(text => geocodeStopText(text, origin)));
+      selectedStops.push(...resolved);
+      const failedCount = resolved.filter(s => s.geocodeFailed).length;
+      queryInput.value = '';
+      renderStops();
+      const urlNote = parsed.removedUrl ? ' (공유 링크 자동 제외)' : '';
+      const truncNote = truncated ? ` · 최대 15개 제한으로 ${targets.length}개만 반영` : '';
+      statusEl.textContent = failedCount > 0
+        ? `네이버 지도 경로 ${resolved.length}개 지점을 불러왔습니다.${urlNote} (${failedCount}개 지점은 좌표를 찾지 못해 수정 또는 삭제가 필요합니다.)${truncNote}`
+        : `네이버 지도 경로 ${resolved.length}개 지점을 불러왔습니다.${urlNote}${truncNote}`;
+      toast(`네이버 지도 경로 ${resolved.length}개 지점을 불러왔어요.`);
+    } catch {
+      statusEl.textContent = '공유 경로를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.';
+    } finally {
+      busy = false;
+      syncApply();
+    }
+  }
+
+  queryInput.addEventListener('paste', e => {
+    const pasted = e.clipboardData?.getData('text') || '';
+    const parsed = parseSharedRouteText(pasted);
+    if (!parsed.isSharedRoute) return;
+    e.preventDefault();
+    void importSharedRoute(parsed);
+  });
+
   form.addEventListener('submit', async e => {
     e.preventDefault();
     const query = queryInput.value.trim();
     if (query.length < 2 || busy) return;
+    const parsed = parseSharedRouteText(query);
+    if (parsed.isSharedRoute) {
+      await importSharedRoute(parsed);
+      return;
+    }
     busy = true;
     statusEl.textContent = '장소와 주소를 검색하고 있어요…';
     syncApply();
@@ -158,9 +272,24 @@ export function initCustomCourseModal({
     const idx = Number(btn.dataset.stopIndex);
     const action = btn.dataset.stopAction;
     if (action === 'remove') selectedStops.splice(idx, 1);
+    else if (action === 'edit') {
+      const target = selectedStops[idx];
+      if (target) {
+        queryInput.value = target.rawQuery || target.name || '';
+        selectedStops.splice(idx, 1);
+        queryInput.focus();
+      }
+    }
     else if (action === 'up' && idx > 0) [selectedStops[idx - 1], selectedStops[idx]] = [selectedStops[idx], selectedStops[idx - 1]];
     else if (action === 'down' && idx < selectedStops.length - 1) [selectedStops[idx + 1], selectedStops[idx]] = [selectedStops[idx], selectedStops[idx + 1]];
     renderStops();
+  });
+
+  dropFirstBtn?.addEventListener('click', () => {
+    if (selectedStops.length < 2 || busy) return;
+    selectedStops.shift();
+    renderStops();
+    toast('첫 번째 지점(출발지)을 제외했어요.');
   });
 
   setOriginBtn.addEventListener('click', () => {
@@ -185,7 +314,13 @@ export function initCustomCourseModal({
             longitude: origin.lng,
             name: origin.addressLabel || origin.label || '출발지'
           },
-          stops: selectedStops,
+          stops: selectedStops.map(s => ({
+            name: s.name,
+            latitude: s.latitude,
+            longitude: s.longitude,
+            ...(s.address ? { address: s.address } : {}),
+            ...(s.placeId ? { placeId: s.placeId } : {})
+          })),
           roundTrip: roundTripEl.value !== 'oneway',
           ...conditions
         }),

@@ -16,6 +16,8 @@ export interface ActiveRelayRecord {
   status: ActiveRelayStatus;
   lastResult: RelayLastResult | null;
   arrivalStreak: number;
+  nextPollAt?: number;
+  consecutiveErrors?: number;
   updatedAt: number;
 }
 
@@ -32,6 +34,8 @@ type ActiveRelayRow = {
   status: string;
   last_result_json: string | null;
   arrival_streak: number;
+  next_poll_at: number;
+  consecutive_errors: number;
   updated_at: number;
 };
 
@@ -56,6 +60,8 @@ function rowToRecord(row: ActiveRelayRow): ActiveRelayRecord {
     status,
     lastResult: parseJson<RelayLastResult | null>(row.last_result_json, null),
     arrivalStreak: row.arrival_streak,
+    nextPollAt: row.next_poll_at ?? 0,
+    consecutiveErrors: row.consecutive_errors ?? 0,
     updatedAt: row.updated_at
   };
 }
@@ -66,8 +72,9 @@ export async function upsertActiveRelay(env: Env, record: ActiveRelayRecord): Pr
     `INSERT INTO active_relays (
       vin, session_key, plan_id, course_name, stops_json,
       current_order, sent_orders_json, completed_orders_json,
-      auto_relay_enabled, status, last_result_json, arrival_streak, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      auto_relay_enabled, status, last_result_json, arrival_streak,
+      next_poll_at, consecutive_errors, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(vin) DO UPDATE SET
       session_key = excluded.session_key,
       plan_id = excluded.plan_id,
@@ -80,6 +87,8 @@ export async function upsertActiveRelay(env: Env, record: ActiveRelayRecord): Pr
       status = excluded.status,
       last_result_json = excluded.last_result_json,
       arrival_streak = excluded.arrival_streak,
+      next_poll_at = excluded.next_poll_at,
+      consecutive_errors = excluded.consecutive_errors,
       updated_at = excluded.updated_at`
   )
     .bind(
@@ -95,6 +104,8 @@ export async function upsertActiveRelay(env: Env, record: ActiveRelayRecord): Pr
       record.status,
       record.lastResult ? JSON.stringify(record.lastResult) : null,
       record.arrivalStreak,
+      record.nextPollAt ?? 0,
+      record.consecutiveErrors ?? 0,
       updatedAt
     )
     .run();
@@ -104,7 +115,8 @@ export async function getActiveRelayByVin(env: Env, vin: string): Promise<Active
   const row = await env.DB.prepare(
     `SELECT vin, session_key, plan_id, course_name, stops_json,
             current_order, sent_orders_json, completed_orders_json,
-            auto_relay_enabled, status, last_result_json, arrival_streak, updated_at
+            auto_relay_enabled, status, last_result_json, arrival_streak,
+            next_poll_at, consecutive_errors, updated_at
      FROM active_relays
      WHERE vin = ? AND status = 'ACTIVE'`
   )
@@ -113,12 +125,51 @@ export async function getActiveRelayByVin(env: Env, vin: string): Promise<Active
   return row ? rowToRecord(row) : null;
 }
 
-export async function setActiveRelayAuto(env: Env, vin: string, enabled: boolean): Promise<boolean> {
-  const r = await env.DB.prepare(
-    `UPDATE active_relays SET auto_relay_enabled = ?, updated_at = ? WHERE vin = ? AND status = 'ACTIVE'`
+export async function listDueActiveRelays(db: D1Database, nowMs: number, limit = 10): Promise<ActiveRelayRecord[]> {
+  const rows = await db.prepare(
+    `SELECT vin, session_key, plan_id, course_name, stops_json,
+            current_order, sent_orders_json, completed_orders_json,
+            auto_relay_enabled, status, last_result_json, arrival_streak,
+            next_poll_at, consecutive_errors, updated_at
+     FROM active_relays
+     WHERE status = 'ACTIVE' AND auto_relay_enabled = 1 AND next_poll_at <= ?
+     ORDER BY next_poll_at ASC
+     LIMIT ?`
   )
-    .bind(enabled ? 1 : 0, now(), vin)
+    .bind(nowMs, limit)
+    .all<ActiveRelayRow>();
+  return (rows.results ?? []).map(rowToRecord);
+}
+
+export async function updateRelayPollSchedule(
+  db: D1Database,
+  vin: string,
+  nextPollAt: number,
+  consecutiveErrors: number
+): Promise<void> {
+  await db.prepare(
+    `UPDATE active_relays
+     SET next_poll_at = ?, consecutive_errors = ?
+     WHERE vin = ? AND status = 'ACTIVE'`
+  )
+    .bind(nextPollAt, consecutiveErrors, vin)
     .run();
+}
+
+export async function setActiveRelayAuto(env: Env, vin: string, enabled: boolean): Promise<boolean> {
+  const r = enabled
+    ? await env.DB.prepare(
+        `UPDATE active_relays
+         SET auto_relay_enabled = 1, next_poll_at = ?, consecutive_errors = 0, updated_at = ?
+         WHERE vin = ? AND status = 'ACTIVE'`
+      )
+        .bind(Date.now() + 15_000, now(), vin)
+        .run()
+    : await env.DB.prepare(
+        `UPDATE active_relays SET auto_relay_enabled = 0, updated_at = ? WHERE vin = ? AND status = 'ACTIVE'`
+      )
+        .bind(now(), vin)
+        .run();
   return (r.meta.changes ?? 0) > 0;
 }
 

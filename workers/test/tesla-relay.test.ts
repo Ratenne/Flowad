@@ -4,6 +4,7 @@ import {point,finish} from '../src/routing';
 import {issue} from '../src/tickets';
 import {jusoAddressUrl,resolveDetailedRoadAddress} from '../src/juso-address';
 import {getActiveRelayByVin,upsertActiveRelay} from '../src/relay-store';
+import {runScheduledRelayPoller} from '../src/relay-poller';
 import {Sessions} from '../src/repository';
 import {now} from '../src/utils';
 import live from '../../deploy/tesla-waypoints-proxy/config/live.json';
@@ -257,9 +258,9 @@ it('verifies HMAC, applies guards, detects 2-hit arrival within 250m and advance
   const stale=await postTelemetry({vin:'TEST-VIN',lat:35.86876,lon:128.67192,accuracyMeters:5,gpsState:true,timestampMs:Date.now()-90_000});
   expect(await stale.json()).toMatchObject({action:'IGNORED',reason:'STALE_PACKET'});
 
-  // Hit 1 inside 250m -> streak=1
+  // Hit 1 inside 250m -> WAITING with streak=1
   const h1=await postTelemetry({vin:'TEST-VIN',lat:35.8688,lon:128.6719,accuracyMeters:5,gpsState:true,timestampMs:Date.now()});
-  expect(await h1.json()).toMatchObject({action:'STREAK_INCREMENTED',arrivalStreak:1});
+  expect(await h1.json()).toMatchObject({action:'WAITING',arrivalStreak:1});
 
   // Hit 2 inside 250m -> advances to stop 2 via C03
   let shareCalls=0;
@@ -273,4 +274,123 @@ it('verifies HMAC, applies guards, detects 2-hit arrival within 250m and advance
 
   const saved=await getActiveRelayByVin(env,'TEST-VIN');
   expect(saved).toMatchObject({currentOrder:2,sentOrders:[1,2],completedOrders:[1],arrivalStreak:0});
+});
+
+async function seedPollerRelay(env:ReturnType<typeof envConfig>,overrides:Partial<{updatedAt:number;consecutiveErrors:number;nextPollAt:number;currentOrder:number;arrivalStreak:number}>={}){
+  const a=await authenticated({},env);
+  const lease=await new Sessions(env).open(a.id);
+  const sessionKey=lease.key;
+  await lease.save(true);
+  await upsertActiveRelay(env,{
+    vin:'TEST-VIN',
+    sessionKey,
+    planId:crypto.randomUUID(),
+    courseName:'폴러 테스트 코스',
+    stops:[
+      {order:1,kind:'SCENIC_WAYPOINT',name:'경유1',latitude:35.86876,longitude:128.67192,navigationText:'35.86876,128.67192',roadAddress:'대구광역시 수성구 팔현길 88-23'},
+      {order:2,kind:'DESTINATION',name:'목적지',latitude:35.875,longitude:128.68,navigationText:'35.875,128.68',roadAddress:'대구광역시 수성구 달구벌대로 2500'}
+    ],
+    currentOrder:overrides.currentOrder??1,
+    sentOrders:[1],
+    completedOrders:[],
+    autoRelayEnabled:true,
+    status:'ACTIVE',
+    lastResult:{order:1,method:'C03_ADDRESS',routeVerified:true},
+    arrivalStreak:overrides.arrivalStreak??0,
+    nextPollAt:overrides.nextPollAt??0,
+    consecutiveErrors:overrides.consecutiveErrors??0,
+    updatedAt:overrides.updatedAt??now()
+  });
+}
+
+it('skips scheduled poller when TELEMETRY_HOSTNAME is set (Option B priority)',async()=>{
+  const env=envConfig({TELEMETRY_HOSTNAME:'telemetry.ravirgo.com'});
+  await seedPollerRelay(env);
+  const fn=external(()=>{throw Error('Should not call Tesla API');});
+  const res=await runScheduledRelayPoller(env,Date.now());
+  expect(res).toMatchObject({skipped:true,processed:0});
+  expect(fn).not.toHaveBeenCalled();
+});
+
+it('schedules adaptive polling intervals (>10km: 3m, 2~10km: 1m, <=2km: 25s 2nd check)',async()=>{
+  const env=envConfig({JUSO_MAP_API_KEY:undefined});
+  const nowMs=Date.now();
+  await seedPollerRelay(env,{nextPollAt:nowMs-1000});
+
+  // >10km (10 miles ~ 16.09km) -> 3 min
+  external(url=>{
+    if(url.includes('/vehicle_data?endpoints=')){
+      return json({response:{drive_state:{latitude:35.7,longitude:128.5,active_route_miles_to_arrival:10,gps_as_of:Math.floor(nowMs/1000)}}});
+    }
+    throw Error('Unexpected url: '+url);
+  });
+  await runScheduledRelayPoller(env,nowMs);
+  let saved=await getActiveRelayByVin(env,'TEST-VIN');
+  expect(saved?.nextPollAt).toBe(nowMs+180_000);
+  expect(saved?.consecutiveErrors).toBe(0);
+
+  // 2~10km (3 miles ~ 4.83km) -> 1 min
+  await upsertActiveRelay(env,{...saved!,nextPollAt:nowMs-1000});
+  external(url=>{
+    if(url.includes('/vehicle_data?endpoints=')){
+      return json({response:{drive_state:{latitude:35.83,longitude:128.64,active_route_miles_to_arrival:3,gps_as_of:Math.floor(nowMs/1000)}}});
+    }
+    throw Error('Unexpected url: '+url);
+  });
+  await runScheduledRelayPoller(env,nowMs);
+  saved=await getActiveRelayByVin(env,'TEST-VIN');
+  expect(saved?.nextPollAt).toBe(nowMs+60_000);
+
+  // <=2km (0.1 mile ~ 0.16km) -> waits 25s, runs 2nd check, prefers native WGS and advances
+  await upsertActiveRelay(env,{...saved!,nextPollAt:nowMs-1000,arrivalStreak:0});
+  const sleepCalls:number[]=[];
+  let driveCalls=0;
+  let shareCalls=0;
+  external(url=>{
+    if(url.includes('/vehicle_data?endpoints=')){
+      driveCalls++;
+      return json({response:{drive_state:{
+        latitude:35.7,longitude:128.5,
+        native_location_supported:1,native_type:'wgs',
+        native_latitude:35.8688,native_longitude:128.6719,
+        active_route_miles_to_arrival:0.1,
+        gps_as_of:Math.floor(Date.now()/1000)
+      }}});
+    }
+    if(url.endsWith('/command/navigation_request')){
+      shareCalls++;
+      return json({response:{result:true}});
+    }
+    throw Error('Unexpected url: '+url);
+  });
+  await runScheduledRelayPoller(env,nowMs,{sleep:async ms=>{sleepCalls.push(ms);}});
+  expect(sleepCalls).toEqual([25_000]);
+  expect(driveCalls).toBe(2);
+  expect(shareCalls).toBe(1);
+  saved=await getActiveRelayByVin(env,'TEST-VIN');
+  expect(saved).toMatchObject({currentOrder:2,sentOrders:[1,2],completedOrders:[1],consecutiveErrors:0});
+});
+
+it('backs off 3 min on sleep/error, disables after 10 consecutive errors or 6h timeout',async()=>{
+  const env=envConfig({JUSO_MAP_API_KEY:undefined});
+  const nowMs=Date.now();
+  await seedPollerRelay(env,{nextPollAt:nowMs-1000,consecutiveErrors:0});
+
+  external(()=>json({error:'vehicle unavailable'},408));
+  await runScheduledRelayPoller(env,nowMs);
+  let saved=await getActiveRelayByVin(env,'TEST-VIN');
+  expect(saved?.consecutiveErrors).toBe(1);
+  expect(saved?.nextPollAt).toBe(nowMs+180_000);
+
+  // 10 consecutive errors -> disable auto_relay_enabled
+  await upsertActiveRelay(env,{...saved!,nextPollAt:nowMs-1000,consecutiveErrors:10});
+  await runScheduledRelayPoller(env,nowMs);
+  saved=await getActiveRelayByVin(env,'TEST-VIN');
+  expect(saved?.autoRelayEnabled).toBe(false);
+
+  // 6h timeout -> disable auto_relay_enabled
+  await upsertActiveRelay(env,{...saved!,autoRelayEnabled:true,nextPollAt:nowMs-1000,consecutiveErrors:0,updatedAt:Math.floor((nowMs-7*60*60*1000)/1000)});
+  await runScheduledRelayPoller(env,nowMs);
+  saved=await getActiveRelayByVin(env,'TEST-VIN');
+  expect(saved?.autoRelayEnabled).toBe(false);
 });

@@ -12,12 +12,12 @@ import { distance } from './utils';
 export interface TelemetryPosition {
   lat: number;
   lon: number;
-  accuracyMeters: number;
+  accuracyMeters?: number | null;
   timestampMs: number;
 }
 
 export interface RelayEvaluationResult {
-  action: 'IGNORED' | 'TRACKING' | 'STREAK_INCREMENTED' | 'ADVANCED' | 'COMPLETED' | 'SEND_FAILED';
+  action: 'IGNORED' | 'WAITING' | 'ADVANCED' | 'COMPLETED';
   reason?: string;
   distanceMeters?: number;
   arrivalStreak?: number;
@@ -40,7 +40,7 @@ export async function evaluateRelayPosition(
   if (!active || !active.autoRelayEnabled) {
     return { action: 'IGNORED', reason: 'NO_ACTIVE_AUTO_RELAY' };
   }
-  if (!Number.isFinite(reading.accuracyMeters) || reading.accuracyMeters > MAX_ACCURACY_METERS) {
+  if (typeof reading.accuracyMeters === 'number' && (!Number.isFinite(reading.accuracyMeters) || reading.accuracyMeters > MAX_ACCURACY_METERS)) {
     return { action: 'IGNORED', reason: 'ACCURACY_TOO_LOW' };
   }
   if (!Number.isFinite(reading.timestampMs) || Date.now() - reading.timestampMs > MAX_PACKET_AGE_MS) {
@@ -57,13 +57,13 @@ export async function evaluateRelayPosition(
     if (active.arrivalStreak !== 0) {
       await updateActiveRelayStreak(env, vin, 0);
     }
-    return { action: 'TRACKING', distanceMeters: Math.round(distanceMeters), arrivalStreak: 0 };
+    return { action: 'WAITING', distanceMeters: Math.round(distanceMeters), arrivalStreak: 0 };
   }
 
   const nextStreak = active.arrivalStreak + 1;
   if (nextStreak < REQUIRED_STREAK) {
     await updateActiveRelayStreak(env, vin, nextStreak);
-    return { action: 'STREAK_INCREMENTED', distanceMeters: Math.round(distanceMeters), arrivalStreak: nextStreak };
+    return { action: 'WAITING', distanceMeters: Math.round(distanceMeters), arrivalStreak: nextStreak };
   }
 
   const nextStop = active.stops.find(s => s.order > active.currentOrder);
@@ -104,7 +104,7 @@ export async function evaluateRelayPosition(
     const client = new TeslaClient(env, lease);
     await client.access();
     if (!lease.data.commands) {
-      return { action: 'SEND_FAILED', reason: 'COMMAND_PERMISSION_REQUIRED' };
+      return { action: 'IGNORED', reason: 'COMMAND_PERMISSION_REQUIRED', distanceMeters: Math.round(distanceMeters) };
     }
 
     let method: 'C03_ADDRESS' | 'C01_GPS' = 'C01_GPS';
@@ -123,7 +123,7 @@ export async function evaluateRelayPosition(
     if (!sent) {
       const gpsRes = await client.sendGpsDestination(vin, nextStop.latitude, nextStop.longitude, 0);
       if (commandAcceptance(gpsRes) !== 'ACCEPTED') {
-        return { action: 'SEND_FAILED', reason: 'COMMAND_REJECTED' };
+        return { action: 'IGNORED', reason: 'COMMAND_REJECTED', distanceMeters: Math.round(distanceMeters) };
       }
       method = 'C01_GPS';
     }

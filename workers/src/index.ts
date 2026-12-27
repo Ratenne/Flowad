@@ -12,6 +12,7 @@ import {waypointsActions} from './tesla-waypoints-trial';
 import {navMatrix} from './lab/navMatrix';
 import {mountCustomCourseApi} from './custom-course';
 import {teslaTelemetry} from './tesla-telemetry';
+import {runScheduledRelayPoller} from './relay-poller';
 const methods:Record<string,'GET'|'POST'>={
   ...recommendationMethods,'/api/charging/recommendations':'POST',
   '/api/location/address':'POST','/api/location/map-config':'GET',
@@ -62,7 +63,12 @@ export default {
     if(prefix&&u.pathname.startsWith(prefix+'/api/')){u.pathname=u.pathname.slice(prefix.length);request=new Request(u,request);}
     return app.fetch(request,env,ctx);
   },
-  async scheduled(event:ScheduledController,env:Env){
+  async scheduled(event:ScheduledController,env:Env,ctx?:ExecutionContext){
+    if(event.cron==='* * * * *'){
+      const task=runScheduledRelayPoller(env);
+      if(ctx?.waitUntil)ctx.waitUntil(task);
+      else await task;
+    }
     if(event.cron==='*/30 * * * *'){
       await cleanup(env);await cleanupGooglePlaces(env);
       if(env.TESLA_SIMULATOR_DB&&env.TESLA_SIMULATOR_ENABLED==='true'&&env.TESLA_SIMULATOR_DB!==env.DB&&

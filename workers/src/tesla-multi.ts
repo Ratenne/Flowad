@@ -192,6 +192,8 @@ export function mountTeslaMulti(tesla:Hono<Bindings>,deps:Dependencies){
     status:nextOrder?'ACTIVE':'COMPLETED',
     lastResult:relay.lastResult??null,
     arrivalStreak:0,
+    nextPollAt:Date.now()+15_000,
+    consecutiveErrors:0,
     updatedAt:now()
    });
    if(c.env.TELEMETRY_HOSTNAME?.trim()){

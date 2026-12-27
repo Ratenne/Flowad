@@ -37,5 +37,5 @@
   "database_id": "e3dd59fe-c105-42f3-a919-5ee2a7b9fbec",
   "migrations_dir": "simulator-migrations"
 }],
-  "triggers": { "crons": ["*/30 * * * *", "*/10 * * * *"] }
+  "triggers": { "crons": ["* * * * *", "*/10 * * * *", "*/30 * * * *"] }
 }

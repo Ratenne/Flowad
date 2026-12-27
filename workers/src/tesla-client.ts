@@ -10,9 +10,15 @@ export interface CommandDiagnostics {httpStatus:number;result:boolean|null;reaso
 export interface DriveStateReading {
   latitude: number | null;
   longitude: number | null;
+  nativeLocationSupported?: number | null;
+  nativeType?: string | null;
+  nativeLatitude?: number | null;
+  nativeLongitude?: number | null;
+  gpsAsOf?: number | null;
   activeRouteDestination: string | null;
   activeRouteLatitude: number | null;
   activeRouteLongitude: number | null;
+  activeRouteMilesToArrival?: number | null;
   shiftState: string | null;
 }
 const safeReasons=new Set(['','vehicle unavailable','vehicle offline','vehicle asleep','not supported','invalid_command','not authorized','timeout','could_not_parse','not_implemented']);
@@ -182,9 +188,15 @@ export class TeslaClient {
     return {
       latitude: asNum(ds?.latitude),
       longitude: asNum(ds?.longitude),
+      nativeLocationSupported: asNum(ds?.native_location_supported),
+      nativeType: asStr(ds?.native_type),
+      nativeLatitude: asNum(ds?.native_latitude),
+      nativeLongitude: asNum(ds?.native_longitude),
+      gpsAsOf: asNum(ds?.gps_as_of),
       activeRouteDestination: asStr(ds?.active_route_destination),
       activeRouteLatitude: asNum(ds?.active_route_latitude),
       activeRouteLongitude: asNum(ds?.active_route_longitude),
+      activeRouteMilesToArrival: asNum(ds?.active_route_miles_to_arrival),
       shiftState: asStr(ds?.shift_state)
     };
   }

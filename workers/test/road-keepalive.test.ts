@@ -169,3 +169,159 @@ it('logs a browser retry marker without disclosing the supplied ticket',async()=
  expect(log).toHaveBeenCalledWith(expect.stringContaining('"manualRetry":true'));
  expect(JSON.stringify(log.mock.calls)).not.toContain('private.ticket');
 });
+
+const hfOrigin='https://ratenne-flowad-osrm-prebuilt.hf.space';
+const cronAt=(name:string,scheduledTime:number)=>({cron:name,scheduledTime}) as ScheduledController;
+function continuous(overrides:Parameters<typeof config>[0]={}){
+ return config({
+  ROAD_ROUTING_URL:hfOrigin,ROAD_KEEPALIVE_ENABLED:'true',ROAD_KEEPALIVE_MODE:'continuous',
+  ROAD_KEEPALIVE_INTERVAL_MINUTES:'10',...overrides
+ });
+}
+const readContinuous=(env:ReturnType<typeof continuous>)=>env.DB.prepare('SELECT starts_at,attempts,successes,rate_limits,failure_streak,stop_reason FROM road_keepalive_experiments WHERE starts_at=0').first();
+
+it('runs continuous HF Space keepalive without experiment vars, deduplicates slots, and tolerates slight clock skew',async()=>{
+ vi.spyOn(Date,'now').mockReturnValue(starts);
+ const env=continuous();
+ const upstream=external((url,init)=>{
+  expect(url).toBe(hfOrigin+'/nearest/v1/driving/126.978,37.5665?number=1');
+  expect(init?.cache).toBe('no-store');
+  return json(nearest);
+ });
+ await Promise.all([
+  worker.scheduled(cronAt(keepaliveCron,starts+5000),env),
+  worker.scheduled(cronAt(keepaliveCron,starts+5000),env)
+ ]);
+ expect(upstream).toHaveBeenCalledOnce();
+ expect(await readContinuous(env)).toMatchObject({starts_at:0,attempts:1,successes:1,failure_streak:0,stop_reason:null});
+});
+
+it('auto-selects continuous mode for hf.space URLs when ROAD_KEEPALIVE_MODE is omitted',async()=>{
+ vi.spyOn(Date,'now').mockReturnValue(starts);
+ const env=continuous({ROAD_KEEPALIVE_MODE:undefined});
+ const upstream=external(()=>json(nearest));
+ await worker.scheduled(cronAt(keepaliveCron,starts),env);
+ expect(upstream).toHaveBeenCalledOnce();
+ expect(await readContinuous(env)).toMatchObject({starts_at:0,attempts:1,successes:1,stop_reason:null});
+});
+
+it('survives 3+ consecutive failures (503, 15s timeout, HTML loading page) in continuous mode and recovers',async()=>{
+ vi.useFakeTimers();
+ try{
+  vi.setSystemTime(starts);
+  const env=continuous();
+  external(()=>new Response('waking up',{status:503}));
+  await worker.scheduled(cronAt(keepaliveCron,starts),env);
+  expect(await readContinuous(env)).toMatchObject({attempts:1,successes:0,failure_streak:1,stop_reason:null});
+
+  vi.setSystemTime(starts+interval);
+  const hanging=external((_url,init)=>new Promise((_resolve,reject)=>{
+   init?.signal?.addEventListener('abort',()=>reject(Error('timeout')),{once:true});
+  }));
+  const pending=worker.scheduled(cronAt(keepaliveCron,starts+interval),env);
+  while(!hanging.mock.calls.length)await vi.advanceTimersByTimeAsync(1);
+  await vi.advanceTimersByTimeAsync(15000);
+  await pending;
+  expect(hanging).toHaveBeenCalledOnce();
+  expect(await readContinuous(env)).toMatchObject({attempts:2,successes:0,failure_streak:2,stop_reason:null});
+
+  vi.setSystemTime(starts+2*interval);
+  external(()=>new Response('<html>loading</html>',{status:200,headers:{'Content-Type':'text/html'}}));
+  await worker.scheduled(cronAt(keepaliveCron,starts+2*interval),env);
+  expect(await readContinuous(env)).toMatchObject({attempts:3,successes:0,failure_streak:3,stop_reason:null});
+
+  vi.setSystemTime(starts+3*interval);
+  external(()=>json(nearest));
+  await worker.scheduled(cronAt(keepaliveCron,starts+3*interval),env);
+  expect(await readContinuous(env)).toMatchObject({attempts:4,successes:1,failure_streak:0,stop_reason:null});
+ }finally{vi.useRealTimers();}
+});
+
+it('honors 429 cooldown and clears it on recovery in continuous mode without stopping',async()=>{
+ const time=vi.spyOn(Date,'now').mockReturnValue(starts);
+ const env=continuous();
+ const limited=external(()=>new Response('',{status:429,headers:{'Retry-After':'900'}}));
+ await worker.scheduled(cronAt(keepaliveCron,starts),env);
+ expect(await readContinuous(env)).toMatchObject({attempts:1,rate_limits:1,stop_reason:null});
+ expect(await env.DB.prepare('SELECT origin FROM road_provider_cooldown WHERE origin=?').bind(hfOrigin).first()).toBeTruthy();
+
+ time.mockReturnValue(starts+interval);
+ await worker.scheduled(cronAt(keepaliveCron,starts+interval),env);
+ expect(limited).toHaveBeenCalledOnce();
+ expect(await readContinuous(env)).toMatchObject({attempts:1,rate_limits:1,stop_reason:null});
+
+ time.mockReturnValue(starts+2*interval);
+ const recovered=external(()=>json(nearest));
+ await worker.scheduled(cronAt(keepaliveCron,starts+2*interval),env);
+ expect(recovered).toHaveBeenCalledOnce();
+ expect(await readContinuous(env)).toMatchObject({attempts:2,successes:1,rate_limits:1,stop_reason:null});
+ expect(await env.DB.prepare('SELECT origin FROM road_provider_cooldown WHERE origin=?').bind(hfOrigin).first()).toBeNull();
+});
+
+it('yields to recent user traffic and respects 10-minute multiple intervals in continuous mode',async()=>{
+ const time=vi.spyOn(Date,'now').mockReturnValue(starts);
+ const env=continuous({ROAD_KEEPALIVE_INTERVAL_MINUTES:'30'});
+ const upstream=external(()=>json(nearest));
+ await recordExperimentTraffic(env,starts-1000);
+ await worker.scheduled(cronAt(keepaliveCron,starts),env);
+ expect(upstream).not.toHaveBeenCalled();
+ expect(await readContinuous(env)).toMatchObject({attempts:0});
+
+ time.mockReturnValue(starts+interval);
+ await worker.scheduled(cronAt(keepaliveCron,starts+interval),env);
+ expect(upstream).toHaveBeenCalledTimes(1);
+
+ time.mockReturnValue(starts+2*interval);
+ await worker.scheduled(cronAt(keepaliveCron,starts+2*interval),env);
+ time.mockReturnValue(starts+3*interval);
+ await worker.scheduled(cronAt(keepaliveCron,starts+3*interval),env);
+ expect(upstream).toHaveBeenCalledTimes(1);
+
+ time.mockReturnValue(starts+4*interval);
+ await worker.scheduled(cronAt(keepaliveCron,starts+4*interval),env);
+ expect(upstream).toHaveBeenCalledTimes(2);
+ expect(await readContinuous(env)).toMatchObject({attempts:2,successes:2,stop_reason:null});
+});
+
+it.each([
+ [{ROAD_ROUTING_URL:undefined},'missing_road_origin'],
+ [{ROAD_ROUTING_URL:'http://insecure.example'},'invalid_road_origin'],
+ [{ROAD_KEEPALIVE_MODE:'unknown'},'invalid_mode'],
+ [{ROAD_KEEPALIVE_INTERVAL_MINUTES:'15'},'invalid_interval']
+] as const)('skips safely in continuous mode for invalid config: %j',async(overrides,reason)=>{
+ vi.spyOn(Date,'now').mockReturnValue(starts);
+ const log=vi.spyOn(console,'log'),env=continuous(overrides),upstream=external(()=>json(nearest));
+ await worker.scheduled(cronAt(keepaliveCron,starts),env);
+ expect(log).toHaveBeenCalledWith(JSON.stringify({event:'osrm_keepalive_skip',reason}));
+ expect(await readContinuous(env)).toBeNull();
+ expect(upstream).not.toHaveBeenCalled();
+});
+
+it('executes relay-poller, keepalive, and cleanup crons independently without interference',async()=>{
+ vi.spyOn(Date,'now').mockReturnValue(starts);
+ const env=continuous();
+ const upstream=external(()=>json(nearest));
+ await env.DB.prepare('INSERT INTO rate_limits VALUES(?,?,?)').bind('old-coexist',1,1).run();
+ await env.DB.prepare(`INSERT INTO active_relays(
+  vin,session_key,plan_id,course_name,stops_json,current_order,sent_orders_json,completed_orders_json,
+  auto_relay_enabled,status,arrival_streak,next_poll_at,consecutive_errors,updated_at
+ ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
+  'TEST-VIN','sess','plan-1','coexist','[]',1,'[1]','[]',1,'ACTIVE',0,0,0,Math.floor((starts-7*3600000)/1000)
+ ).run();
+
+ await worker.scheduled(cronAt('* * * * *',starts),env);
+ expect(await env.DB.prepare('SELECT auto_relay_enabled FROM active_relays WHERE vin=?').bind('TEST-VIN').first<{auto_relay_enabled:number}>()).toEqual({auto_relay_enabled:0});
+ expect(await env.DB.prepare('SELECT id FROM rate_limits WHERE id=?').bind('old-coexist').first()).toBeTruthy();
+ expect(await readContinuous(env)).toBeNull();
+ expect(upstream).not.toHaveBeenCalled();
+
+ await worker.scheduled(cronAt(keepaliveCron,starts),env);
+ expect(upstream).toHaveBeenCalledOnce();
+ expect(await readContinuous(env)).toMatchObject({attempts:1,successes:1,stop_reason:null});
+ expect(await env.DB.prepare('SELECT id FROM rate_limits WHERE id=?').bind('old-coexist').first()).toBeTruthy();
+
+ await worker.scheduled(cronAt('*/30 * * * *',starts),env);
+ expect(await env.DB.prepare('SELECT id FROM rate_limits WHERE id=?').bind('old-coexist').first()).toBeNull();
+ expect(await readContinuous(env)).toMatchObject({attempts:1,successes:1,stop_reason:null});
+ expect(upstream).toHaveBeenCalledOnce();
+});
